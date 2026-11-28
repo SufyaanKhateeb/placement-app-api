@@ -131,6 +131,14 @@ func TestRoleManagementPostgres(t *testing.T) {
 	request(http.MethodGet, accessPath, "", manager, http.StatusOK)
 	request(http.MethodGet, accessPath, "", ordinary, http.StatusForbidden)
 	request(http.MethodGet, accessPath, "", member, http.StatusForbidden)
+	var superAdminRoleID int64
+	if err := pool.QueryRow(ctx, "SELECT id FROM access_roles WHERE bootstrap_only").Scan(&superAdminRoleID); err != nil {
+		t.Fatal(err)
+	}
+	request(http.MethodPut, fmt.Sprintf("%s/accounts/admin/%d/roles/%d", accessPath, ordinaryID, superAdminRoleID),
+		"", manager, http.StatusBadRequest)
+	request(http.MethodDelete, fmt.Sprintf("%s/accounts/admin/%d/roles/%d", accessPath, managerID, superAdminRoleID),
+		"", manager, http.StatusBadRequest)
 	request(http.MethodPost, "/register-admin", "{}", manager, http.StatusGone)
 	request(http.MethodPost, "/admin/access/invitations", "{}", manager, http.StatusBadRequest)
 	request(http.MethodPost, "/admin/access/invitations", "{}", ordinary, http.StatusForbidden)
