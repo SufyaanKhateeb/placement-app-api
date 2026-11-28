@@ -17,6 +17,7 @@ import (
 var (
 	errInvalidRole    = errors.New("choose a valid role name, key, and permissions")
 	errReservedRole   = errors.New("built-in roles cannot be edited")
+	errBootstrapRole  = errors.New("Super Admin is granted during first-admin setup")
 	errUnsafeApproval = errors.New("an approval role can contain only member permissions")
 	errAdminRequired  = errors.New("Role Manager requires an admin account")
 	errLastManager    = errors.New("assign another Role Manager before revoking this assignment")
@@ -29,6 +30,7 @@ type role struct {
 	RoleChoice
 	Builtin          bool     `json:"builtin"`
 	ApprovalEligible bool     `json:"approvalEligible"`
+	BootstrapOnly    bool     `json:"bootstrapOnly"`
 	Permissions      []string `json:"permissions"`
 }
 
@@ -84,14 +86,16 @@ type catalog struct {
 }
 
 const roleSelect = `
-	SELECT id, key, name, builtin, approval_eligible,
-		ARRAY(SELECT permission_key FROM access_role_permissions WHERE role_id = r.id ORDER BY permission_key)
+	SELECT id, key, name, builtin, approval_eligible, bootstrap_only,
+		CASE WHEN bootstrap_only THEN ARRAY(SELECT key FROM access_permissions ORDER BY key)
+		ELSE ARRAY(SELECT permission_key FROM access_role_permissions WHERE role_id = r.id ORDER BY permission_key)
+		END
 	FROM access_roles r
 `
 
 func scanRole(row pgx.Row) (role, error) {
 	var r role
-	err := row.Scan(&r.ID, &r.Key, &r.Name, &r.Builtin, &r.ApprovalEligible, &r.Permissions)
+	err := row.Scan(&r.ID, &r.Key, &r.Name, &r.Builtin, &r.ApprovalEligible, &r.BootstrapOnly, &r.Permissions)
 	return r, err
 }
 
@@ -158,10 +162,11 @@ func (s Store) accounts(ctx context.Context, search string) ([]account, error) {
 func (s Store) accountRoles(ctx context.Context, kind string, id int) ([]accountRole, error) {
 	rows, err := s.DB.Query(ctx, `
 		SELECT r.id, r.name, NULL::bigint, TRUE, FALSE FROM access_roles r
-		WHERE r.id IN (
+		WHERE (NOT r.bootstrap_only AND r.id IN (
 			SELECT role_id FROM access_assignments WHERE account_type = $1 AND account_id = $2
 			UNION ALL SELECT role_id FROM admin_membership_roles WHERE $1 = 'user' AND user_id = $2
-		)
+		))
+		OR (r.bootstrap_only AND $1 = 'admin' AND EXISTS (SELECT 1 FROM access_bootstrap WHERE admin_id = $2))
 		UNION ALL
 		SELECT r.id, r.name, sub.id, v.access_role_revoked_at IS NULL AND `+safeApprovalRole+`, v.access_role_revoked_at IS NOT NULL
 		FROM form_submissions sub JOIN form_verifications v ON v.submission_id = sub.id
@@ -311,13 +316,16 @@ func changeRole(ctx context.Context, tx pgx.Tx, actor types.TokenInput, id int64
 
 func changeAssignment(ctx context.Context, tx pgx.Tx, actor types.TokenInput, kind string, id int, roleID int64, assign bool) error {
 	var key string
-	var promoted bool
+	var promoted, bootstrapOnly bool
 	if err := tx.QueryRow(ctx, `
-		SELECT r.key, EXISTS (SELECT 1 FROM admin_memberships WHERE user_id = a.user_id)
+		SELECT r.key, EXISTS (SELECT 1 FROM admin_memberships WHERE user_id = a.user_id), r.bootstrap_only
 		FROM access_roles r CROSS JOIN access_accounts a
 		WHERE r.id = $1 AND a.account_type = $2 AND a.account_id = $3
-	`, roleID, kind, id).Scan(&key, &promoted); err != nil {
+	`, roleID, kind, id).Scan(&key, &promoted, &bootstrapOnly); err != nil {
 		return err
+	}
+	if bootstrapOnly {
+		return errBootstrapRole
 	}
 	if key == "role-manager" && kind != types.RoleAdmin && !promoted {
 		return errAdminRequired

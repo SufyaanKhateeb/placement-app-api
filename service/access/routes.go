@@ -227,7 +227,8 @@ func respond(w http.ResponseWriter, status int, value any, err error) {
 	case errors.Is(err, errLastManager), errors.Is(err, errMappingExists),
 		errors.Is(err, errEmailInUse), errors.Is(err, errAlreadyAdmin), errors.Is(err, errAccountChanged):
 		utils.WriteJsonError(w, http.StatusConflict, err)
-	case errors.Is(err, errInvalidRole), errors.Is(err, errReservedRole), errors.Is(err, errUnsafeApproval), errors.Is(err, errAdminRequired):
+	case errors.Is(err, errInvalidRole), errors.Is(err, errReservedRole), errors.Is(err, errBootstrapRole),
+		errors.Is(err, errUnsafeApproval), errors.Is(err, errAdminRequired):
 		utils.WriteJsonError(w, http.StatusBadRequest, err)
 	default:
 		var databaseError interface{ SQLState() string }

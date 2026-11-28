@@ -18,6 +18,7 @@ const (
 	InviteAdmins      = "admins.invite"
 	PromoteAdmins     = "admins.promote"
 	PublishJobs       = "jobs.publish"
+	SyncStudents      = "students.sync"
 )
 
 type Store struct {
@@ -48,7 +49,7 @@ func resolvePermissions(ctx context.Context, db rowReader, account types.TokenIn
 	var permissions []string
 	err := db.QueryRow(ctx, `
 		SELECT ARRAY(
-			SELECT DISTINCT rp.permission_key
+			SELECT rp.permission_key
 			FROM (
 				SELECT role_id FROM access_assignments
 				WHERE account_type = a.account_type AND account_id = a.account_id
@@ -60,7 +61,11 @@ func resolvePermissions(ctx context.Context, db rowReader, account types.TokenIn
 				WHERE a.account_type = 'user' AND approval.user_id = a.account_id
 			) granted
 			JOIN access_role_permissions rp ON rp.role_id = granted.role_id
-			ORDER BY rp.permission_key
+			UNION
+			SELECT p.key FROM access_permissions p
+			WHERE a.account_type = 'admin'
+			  AND EXISTS (SELECT 1 FROM access_bootstrap WHERE admin_id = a.account_id)
+			ORDER BY 1
 		) FROM access_accounts a WHERE a.account_type = $1 AND a.account_id = $2
 		  AND (NOT $3 OR EXISTS (SELECT 1 FROM admin_memberships WHERE user_id = a.user_id))
 	`, account.Type, account.Id, account.Type == types.RoleUser && account.AdminMode).Scan(&permissions)
