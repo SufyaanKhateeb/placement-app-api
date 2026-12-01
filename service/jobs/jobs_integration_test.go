@@ -51,7 +51,7 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 				t.Errorf("clean job fixture: %v", err)
 			}
 		}
-		run("DELETE FROM access_audit WHERE action='job.published' AND (detail->>'jobId')::bigint=ANY($1::bigint[])", jobs)
+		run("DELETE FROM access_audit WHERE action IN ('job.published', 'job.application_details.updated') AND (detail->>'jobId')::bigint=ANY($1::bigint[])", jobs)
 		run("DELETE FROM job_opportunities WHERE id=ANY($1::bigint[])", jobs)
 		run("DELETE FROM form_verifications WHERE submission_id=$1", submissionID)
 		run("DELETE FROM form_submissions WHERE id=$1", submissionID)
@@ -95,7 +95,7 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 	publisher := account("publisher", false, true)
 	viewer := account("applicant-viewer", false, true)
 	account("denied-admin", false, true)
-	account("verified", true, false)
+	verified := account("verified", true, false)
 	roleOnly := account("role-only", true, false)
 	unverifiedRole := account("unverified-role", false, false)
 	overlap := account("overlap", true, false)
@@ -408,5 +408,64 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 	pageTwo := readApplications(fmt.Sprintf("?before=%d", pageOne.NextBefore))
 	if len(pageTwo.Items) != 1 || pageTwo.Items[0].UserID != approval || pageTwo.NextBefore != 0 {
 		t.Fatalf("invalid last applicant page: %+v", pageTwo)
+	}
+
+	const shortForm = "https://forms.gle/Responder_123"
+	const longForm = "https://docs.google.com/forms/d/e/Responder_456/viewform?usp=pp_url&entry.123=CV%20ready"
+	check(request(http.MethodPost, adminPath, "publisher",
+		`{"applicationFormUrl":"https://docs.google.com/forms/d/PrivateForm/edit"}`), http.StatusBadRequest)
+	formDraft := newJob(details[:len(details)-1] + `,"applicationFormUrl":"` + longForm + `"}`)
+	if formDraft.ApplicationFormURL != longForm {
+		t.Fatalf("draft lost its form link: %+v", formDraft)
+	}
+
+	editPath := adminDetail + "/application-details"
+	edit := fmt.Sprintf(`{"revision":1,"applicationInstructions":"Bring your CV","applicationFormUrl":%q}`, shortForm)
+	check(request(http.MethodPut, editPath, "applicant-viewer", edit), http.StatusForbidden)
+	check(request(http.MethodPut, fmt.Sprintf("%s/%d/application-details", adminPath, formDraft.ID), "publisher", edit), http.StatusNotFound)
+	check(request(http.MethodPut, editPath, "publisher", `{"revision":1,"applicationFormUrl":"https://example.invalid"}`), http.StatusBadRequest)
+	edited := readJob(request(http.MethodPut, editPath, "publisher", edit), http.StatusOK)
+	if edited.ApplicationRevision != 2 || edited.Revision != first.Revision || edited.ApplicationFormURL != shortForm ||
+		edited.ApplicationInstructions != "Bring your CV" || edited.RecipientCount != first.RecipientCount ||
+		edited.PublishedAt == nil || !edited.PublishedAt.Equal(*first.PublishedAt) {
+		t.Fatalf("unexpected published job after editing application details: %+v", edited)
+	}
+	check(request(http.MethodPut, editPath, "publisher", edit), http.StatusOK)
+	check(request(http.MethodPut, editPath, "publisher", `{"revision":1,"applicationInstructions":"Old edit"}`), http.StatusConflict)
+	check(request(http.MethodPut, publication, "publisher", combined), http.StatusOK)
+
+	detail := request(http.MethodGet, userDetail, "verified", "")
+	check(detail, http.StatusOK)
+	if !strings.Contains(detail.Body.String(), shortForm) || strings.Contains(detail.Body.String(), "appliedAt") {
+		t.Fatalf("viewing the linked job should show the form without recording an application: %s", detail.Body)
+	}
+	check(request(http.MethodPut, applicationPath, "verified", ""), http.StatusConflict)
+	check(request(http.MethodPut, applicationPath, "verified", `{"submittedFormUrl":"`+longForm+`"}`), http.StatusConflict)
+	check(request(http.MethodPut, applicationPath, "outsider", `{"submittedFormUrl":"`+shortForm+`"}`), http.StatusNotFound)
+	confirmation := `{"submittedFormUrl":"` + shortForm + `"}`
+	receipt := request(http.MethodPut, applicationPath, "verified", confirmation)
+	check(receipt, http.StatusOK)
+	var externalReceipt applicationReceipt
+	if err := json.Unmarshal(receipt.Body.Bytes(), &externalReceipt); err != nil || !externalReceipt.FormSelfReported || externalReceipt.AppliedAt.IsZero() {
+		t.Fatalf("unexpected external receipt: %s, %v", receipt.Body, err)
+	}
+	repeat := request(http.MethodPut, applicationPath, "verified", confirmation)
+	check(repeat, http.StatusOK)
+	if repeat.Body.String() != receipt.Body.String() {
+		t.Fatalf("repeat confirmation returned a different receipt: %s", repeat.Body)
+	}
+	applicantRows := readApplications("")
+	if applicantRows.Items[0].UserID != verified || !applicantRows.Items[0].FormSelfReported ||
+		applicantRows.Items[1].FormSelfReported {
+		t.Fatalf("application method was not recorded per applicant: %+v", applicantRows.Items[:2])
+	}
+	cleared := readJob(request(http.MethodPut, editPath, "publisher", `{"revision":2}`), http.StatusOK)
+	if cleared.ApplicationFormURL != "" || cleared.ApplicationInstructions != "" {
+		t.Fatalf("published application details were not cleared: %+v", cleared)
+	}
+	afterRemoval := request(http.MethodPut, applicationPath, "verified", confirmation)
+	check(afterRemoval, http.StatusOK)
+	if afterRemoval.Body.String() != receipt.Body.String() {
+		t.Fatalf("removing the link changed the original receipt: %s", afterRemoval.Body)
 	}
 }

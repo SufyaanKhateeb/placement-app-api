@@ -23,15 +23,15 @@ var (
 )
 
 type draft struct {
-	Kind                    string     `json:"kind"`
-	Location                string     `json:"location"`
-	Company                 string     `json:"company"`
-	Title                   string     `json:"title"`
-	Description             string     `json:"description"`
-	Requirements            string     `json:"requirements"`
-	Deadline                *time.Time `json:"deadline,omitempty"`
-	Contact                 string     `json:"contact"`
-	ApplicationInstructions string     `json:"applicationInstructions"`
+	Kind         string     `json:"kind"`
+	Location     string     `json:"location"`
+	Company      string     `json:"company"`
+	Title        string     `json:"title"`
+	Description  string     `json:"description"`
+	Requirements string     `json:"requirements"`
+	Deadline     *time.Time `json:"deadline,omitempty"`
+	Contact      string     `json:"contact"`
+	applicationDetails
 }
 
 func (d *draft) normalize() error {
@@ -40,6 +40,7 @@ func (d *draft) normalize() error {
 		d.Kind = "job"
 	case "post":
 		d.Company, d.Title, d.Requirements, d.Contact, d.ApplicationInstructions = "", "", "", "", ""
+		d.ApplicationFormURL = ""
 		d.Deadline = nil
 	default:
 		return errors.New("choose a blank post or job opportunity")
@@ -51,14 +52,14 @@ func (d *draft) normalize() error {
 	}{
 		{&d.Company, "company", 160}, {&d.Title, "title", 160}, {&d.Description, "description", 10000},
 		{&d.Requirements, "requirements", 5000}, {&d.Contact, "contact", 320},
-		{&d.ApplicationInstructions, "application instructions", 5000}, {&d.Location, "location", 160},
+		{&d.Location, "location", 160},
 	} {
 		*field.value = strings.TrimSpace(*field.value)
 		if utf8.RuneCountInString(*field.value) > field.limit || strings.ContainsRune(*field.value, 0) {
 			return fmt.Errorf("%s exceeds its character limit or contains an invalid character", field.name)
 		}
 	}
-	return nil
+	return d.applicationDetails.normalize()
 }
 
 type opportunity struct {
@@ -94,11 +95,12 @@ func (a *audience) normalize() error {
 
 type adminOpportunity struct {
 	opportunity
-	Revision       int       `json:"revision"`
-	CreatedAt      time.Time `json:"createdAt"`
-	PublishedBy    *actor    `json:"publishedBy,omitempty"`
-	Audience       *audience `json:"audience,omitempty"`
-	RecipientCount int64     `json:"recipientCount"`
+	ApplicationRevision int       `json:"applicationRevision"`
+	Revision            int       `json:"revision"`
+	CreatedAt           time.Time `json:"createdAt"`
+	PublishedBy         *actor    `json:"publishedBy,omitempty"`
+	Audience            *audience `json:"audience,omitempty"`
+	RecipientCount      int64     `json:"recipientCount"`
 }
 
 type page[T any] struct {
@@ -107,25 +109,26 @@ type page[T any] struct {
 }
 
 const visibleColumns = `j.id, j.company, j.title, j.description, j.requirements, j.deadline,
-	j.contact, j.application_instructions, j.published_at, j.post_kind, j.location`
+	j.contact, j.application_instructions, j.application_form_url, j.published_at, j.post_kind, j.location`
 const adminColumns = visibleColumns + `, j.revision, j.created_at, j.publisher_type, j.publisher_id,
-	j.verified_audience, j.audience_role_ids, j.recipient_count`
+	j.verified_audience, j.audience_role_ids, j.recipient_count, j.application_revision`
 
 type deliveredOpportunity struct {
 	opportunity
 	AcceptsApplications bool       `json:"acceptsApplications"`
 	AppliedAt           *time.Time `json:"appliedAt,omitempty"`
+	FormSelfReported    bool       `json:"formSelfReported,omitempty"`
 }
 
 func scanDelivered(row pgx.Row) (deliveredOpportunity, error) {
 	var j deliveredOpportunity
-	err := row.Scan(append(j.destinations(), &j.AcceptsApplications, &j.AppliedAt)...)
+	err := row.Scan(append(j.destinations(), &j.AcceptsApplications, &j.AppliedAt, &j.FormSelfReported)...)
 	return j, err
 }
 
 func (j *opportunity) destinations() []any {
 	return []any{&j.ID, &j.Company, &j.Title, &j.Description, &j.Requirements,
-		&j.Deadline, &j.Contact, &j.ApplicationInstructions, &j.PublishedAt, &j.Kind, &j.Location}
+		&j.Deadline, &j.Contact, &j.ApplicationInstructions, &j.ApplicationFormURL, &j.PublishedAt, &j.Kind, &j.Location}
 }
 
 func scanAdmin(row pgx.Row) (adminOpportunity, error) {
@@ -134,7 +137,7 @@ func scanAdmin(row pgx.Row) (adminOpportunity, error) {
 	var publisherID *int
 	var target audience
 	err := row.Scan(append(j.destinations(), &j.Revision, &j.CreatedAt, &publisherType, &publisherID,
-		&target.VerifiedUsers, &target.RoleIDs, &j.RecipientCount)...)
+		&target.VerifiedUsers, &target.RoleIDs, &j.RecipientCount, &j.ApplicationRevision)...)
 	if err == nil && j.PublishedAt != nil {
 		j.PublishedBy = &actor{AccountType: *publisherType, AccountID: *publisherID}
 		j.Audience = &target
@@ -144,9 +147,10 @@ func scanAdmin(row pgx.Row) (adminOpportunity, error) {
 
 func createDraft(ctx context.Context, tx pgx.Tx, input draft) (adminOpportunity, error) {
 	return scanAdmin(tx.QueryRow(ctx, `
-		INSERT INTO job_opportunities AS j (company, title, description, requirements, deadline, contact, application_instructions, post_kind, location)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING `+adminColumns,
-		input.Company, input.Title, input.Description, input.Requirements, input.Deadline, input.Contact, input.ApplicationInstructions, input.Kind, input.Location))
+		INSERT INTO job_opportunities AS j (company, title, description, requirements, deadline, contact, application_instructions, application_form_url, post_kind, location)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING `+adminColumns,
+		input.Company, input.Title, input.Description, input.Requirements, input.Deadline, input.Contact,
+		input.ApplicationInstructions, input.ApplicationFormURL, input.Kind, input.Location))
 }
 
 func updateDraft(ctx context.Context, tx pgx.Tx, id int64, revision int, input draft) (adminOpportunity, error) {
@@ -160,9 +164,10 @@ func updateDraft(ctx context.Context, tx pgx.Tx, id int64, revision int, input d
 	return scanAdmin(tx.QueryRow(ctx, `
 		UPDATE job_opportunities AS j
 		SET company=$2, title=$3, description=$4, requirements=$5, deadline=$6, contact=$7,
-		    application_instructions=$8, post_kind=$9, location=$10, revision=revision+1
+		    application_instructions=$8, application_form_url=$9, post_kind=$10, location=$11, revision=revision+1
 		WHERE id=$1 RETURNING `+adminColumns,
-		id, input.Company, input.Title, input.Description, input.Requirements, input.Deadline, input.Contact, input.ApplicationInstructions, input.Kind, input.Location))
+		id, input.Company, input.Title, input.Description, input.Requirements, input.Deadline, input.Contact,
+		input.ApplicationInstructions, input.ApplicationFormURL, input.Kind, input.Location))
 }
 
 func lockOpportunity(ctx context.Context, tx pgx.Tx, id int64) (adminOpportunity, error) {
