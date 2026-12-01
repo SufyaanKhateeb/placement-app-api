@@ -29,10 +29,13 @@ type handler struct {
 func RegisterRoutes(mux *http.ServeMux, db *pgxpool.Pool, auth types.AuthService, origin string) {
 	h := handler{db: db, access: access.Store{DB: db}, origin: origin}
 	admin := middlewares.Authenticate(auth, h.access.Resolve, types.RoleAdmin, access.PublishJobs)
+	adminSession := middlewares.Authenticate(auth, h.access.Resolve, types.RoleAdmin)
+	applicantViewer := middlewares.Authenticate(auth, h.access.Resolve, types.RoleAdmin, access.ViewApplicants)
 	user := middlewares.Authenticate(auth, h.access.Resolve, types.RoleUser)
 
-	mux.Handle("GET "+adminPath, admin(h.adminList))
+	mux.Handle("GET "+adminPath, adminSession(h.adminList))
 	mux.Handle("GET "+adminPath+"/{id}", admin(h.adminGet))
+	mux.Handle("GET "+adminPath+"/{id}/applicants", applicantViewer(h.applicants))
 	mux.Handle("GET "+adminPath+"/audience-roles", admin(h.audienceRoles))
 	mux.Handle("POST "+adminPath+"/audience-preview", admin(h.write(h.audiencePreview)))
 	mux.Handle("POST "+adminPath, admin(h.write(h.create)))
@@ -40,6 +43,7 @@ func RegisterRoutes(mux *http.ServeMux, db *pgxpool.Pool, auth types.AuthService
 	mux.Handle("PUT "+adminPath+"/{id}/publication", admin(h.write(h.publish)))
 	mux.Handle("GET /api/v1/jobs", user(h.feed))
 	mux.Handle("GET /api/v1/jobs/{id}", user(h.delivered))
+	mux.Handle("PUT /api/v1/jobs/{id}/application", user(h.write(h.apply)))
 }
 
 func (h handler) write(next http.HandlerFunc) http.HandlerFunc {
@@ -81,7 +85,7 @@ func readCursor(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	if cursor == "" {
 		return 0, true
 	}
-	return readPositive(w, cursor, "job cursor")
+	return readPositive(w, cursor, "page cursor")
 }
 
 func respond(w http.ResponseWriter, status int, value any, err error) {
@@ -94,6 +98,8 @@ func respond(w http.ResponseWriter, status int, value any, err error) {
 		utils.WriteJsonError(w, http.StatusForbidden, err)
 	case errors.Is(err, errConflict):
 		utils.WriteAPIError(w, http.StatusConflict, "job_changed", err, nil)
+	case errors.Is(err, errApplicationsClosed):
+		utils.WriteAPIError(w, http.StatusConflict, "applications_closed", err, nil)
 	case errors.Is(err, errInvalidAudience), errors.Is(err, errIncompleteDraft):
 		utils.WriteJsonError(w, http.StatusBadRequest, err)
 	default:
@@ -197,12 +203,18 @@ func (h handler) adminGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h handler) adminList(w http.ResponseWriter, r *http.Request) {
+	canPublish := middlewares.HasPermission(r.Context(), access.PublishJobs)
+	if !canPublish && !middlewares.HasPermission(r.Context(), access.ViewApplicants) {
+		respond(w, http.StatusForbidden, nil, access.ErrDenied)
+		return
+	}
 	cursor, ok := readCursor(w, r)
 	if !ok {
 		return
 	}
 	rows, err := h.db.Query(r.Context(), "SELECT "+adminColumns+` FROM job_opportunities j
-		WHERE ($1::bigint=0 OR j.id<$1) ORDER BY j.id DESC LIMIT $2`, cursor, pageSize+1)
+		WHERE ($1::bigint=0 OR j.id<$1) AND ($3 OR (`+publishedOpportunitySQL+`))
+		ORDER BY j.id DESC LIMIT $2`, cursor, pageSize+1, canPublish)
 	var result page[adminOpportunity]
 	if err == nil {
 		result.Items, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (adminOpportunity, error) { return scanAdmin(row) })
@@ -246,22 +258,17 @@ func (h handler) audiencePreview(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, result, err)
 }
 
-const deliveredJobs = ` FROM job_deliveries d
-	JOIN job_opportunities j ON j.id=d.job_id
-	JOIN app_user u ON u.id=d.user_id
-	WHERE d.user_id=$1 AND j.published_at IS NOT NULL AND ` + placementVerifiedSQL
-
 func (h handler) feed(w http.ResponseWriter, r *http.Request) {
 	cursor, ok := readCursor(w, r)
 	if !ok {
 		return
 	}
 	session, _ := middlewares.Session(r.Context())
-	rows, err := h.db.Query(r.Context(), "SELECT "+visibleColumns+deliveredJobs+
+	rows, err := h.db.Query(r.Context(), selectDelivered+
 		" AND ($2::bigint=0 OR d.job_id<$2) ORDER BY d.job_id DESC LIMIT $3", session.Id, cursor, pageSize+1)
-	var result page[opportunity]
+	var result page[deliveredOpportunity]
 	if err == nil {
-		result.Items, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (opportunity, error) { return scanOpportunity(row) })
+		result.Items, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliveredOpportunity, error) { return scanDelivered(row) })
 		if len(result.Items) > pageSize {
 			result.Items = result.Items[:pageSize]
 			result.NextBefore = result.Items[pageSize-1].ID
@@ -276,6 +283,6 @@ func (h handler) delivered(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session, _ := middlewares.Session(r.Context())
-	item, err := scanOpportunity(h.db.QueryRow(r.Context(), "SELECT "+visibleColumns+deliveredJobs+" AND d.job_id=$2", session.Id, id))
+	item, err := scanDelivered(h.db.QueryRow(r.Context(), selectDelivered+" AND d.job_id=$2", session.Id, id))
 	respond(w, http.StatusOK, item, err)
 }
