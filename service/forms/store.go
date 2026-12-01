@@ -19,6 +19,7 @@ type Summary struct {
 	PublishedVersion      int     `json:"publishedVersion"`
 	SubmissionStatus      *string `json:"submissionStatus,omitempty"`
 	RequiresApprovalGrant *bool   `json:"requiresApprovalGrant,omitempty"`
+	JobApplication        bool    `json:"jobApplication,omitempty"`
 }
 
 type Form struct {
@@ -27,6 +28,7 @@ type Form struct {
 	Draft            *Definition `json:"draft"`
 	PublishedVersion int         `json:"publishedVersion"`
 	Published        *Definition `json:"published"`
+	JobApplication   bool        `json:"jobApplication,omitempty"`
 }
 
 type PublishedForm struct {
@@ -45,7 +47,8 @@ func (s store) list(ctx context.Context, admin bool, userID *int, browseRestrict
 		       COALESCE(CASE WHEN $1 THEN f.draft->>'title' END, v.definition->>'title'),
 		       $1 AND f.draft IS NOT NULL, COALESCE(f.published_version, 0),
 		       CASE WHEN NOT $1 AND $2::integer IS NOT NULL THEN COALESCE(s.status, 'not_submitted') END,
-		       CASE WHEN $1 THEN COALESCE(v.definition->'requiresApprovalGrant' = 'true'::jsonb, false) END
+		       CASE WHEN $1 THEN COALESCE(v.definition->'requiresApprovalGrant' = 'true'::jsonb, false) END,
+		       f.job_application
 		FROM forms f
 		LEFT JOIN form_versions v ON v.form_id = f.id AND v.version = f.published_version
 		LEFT JOIN form_submissions s ON s.form_id = f.id AND s.user_id = $2
@@ -59,7 +62,7 @@ func (s store) list(ctx context.Context, admin bool, userID *int, browseRestrict
 	forms := []Summary{}
 	for rows.Next() {
 		var form Summary
-		if err := rows.Scan(&form.ID, &form.Title, &form.HasDraft, &form.PublishedVersion, &form.SubmissionStatus, &form.RequiresApprovalGrant); err != nil {
+		if err := rows.Scan(&form.ID, &form.Title, &form.HasDraft, &form.PublishedVersion, &form.SubmissionStatus, &form.RequiresApprovalGrant, &form.JobApplication); err != nil {
 			return nil, err
 		}
 		forms = append(forms, form)
@@ -67,23 +70,23 @@ func (s store) list(ctx context.Context, admin bool, userID *int, browseRestrict
 	return forms, rows.Err()
 }
 
-func (s store) create(ctx context.Context) (Form, error) {
+func (s store) create(ctx context.Context, jobApplication bool) (Form, error) {
 	draft := Definition{Title: "Untitled form", Fields: []Field{}}
-	form := Form{Draft: &draft}
+	form := Form{Draft: &draft, JobApplication: jobApplication}
 	err := s.db.QueryRow(ctx, `
-		INSERT INTO forms (draft) VALUES ($1) RETURNING id, draft_revision
-	`, draft).Scan(&form.ID, &form.Revision)
+		INSERT INTO forms (draft, job_application) VALUES ($1, $2) RETURNING id, draft_revision
+	`, draft, jobApplication).Scan(&form.ID, &form.Revision)
 	return form, err
 }
 
 func (s store) get(ctx context.Context, id int64) (Form, error) {
 	var form Form
 	err := s.db.QueryRow(ctx, `
-		SELECT f.id, f.draft_revision, f.draft, COALESCE(f.published_version, 0), v.definition
+		SELECT f.id, f.draft_revision, f.draft, COALESCE(f.published_version, 0), v.definition, f.job_application
 		FROM forms f
 		LEFT JOIN form_versions v ON v.form_id = f.id AND v.version = f.published_version
 		WHERE f.id = $1
-	`, id).Scan(&form.ID, &form.Revision, &form.Draft, &form.PublishedVersion, &form.Published)
+	`, id).Scan(&form.ID, &form.Revision, &form.Draft, &form.PublishedVersion, &form.Published, &form.JobApplication)
 	return form, replaceNoRows(err, errNotFound)
 }
 
@@ -107,6 +110,16 @@ func readPublished(ctx context.Context, db formRowReader, id int64, userID *int,
 }
 
 func (s store) save(ctx context.Context, id, revision int64, draft Definition) (int64, error) {
+	if draft.ApprovalAction != nil || draft.RequiresApprovalGrant {
+		var jobApplication bool
+		err := s.db.QueryRow(ctx, "SELECT job_application FROM forms WHERE id=$1", id).Scan(&jobApplication)
+		if err != nil {
+			return 0, replaceNoRows(err, errNotFound)
+		}
+		if jobApplication {
+			return 0, errJobApprovalSettings
+		}
+	}
 	if err := checkApprovalAction(ctx, s.db, id, draft.ApprovalAction); err != nil {
 		return 0, err
 	}
@@ -127,8 +140,8 @@ func (s store) editPublished(ctx context.Context, id, revision int64) (Form, err
 		FROM form_versions v
 		WHERE f.id = $1 AND f.draft_revision = $2 AND f.draft IS NULL
 		  AND v.form_id = f.id AND v.version = f.published_version
-		RETURNING f.draft_revision, f.draft, f.published_version
-	`, id, revision).Scan(&form.Revision, &form.Draft, &form.PublishedVersion)
+		RETURNING f.draft_revision, f.draft, f.published_version, f.job_application
+	`, id, revision).Scan(&form.Revision, &form.Draft, &form.PublishedVersion, &form.JobApplication)
 	if err == nil {
 		form.Published = form.Draft
 	}
@@ -148,8 +161,8 @@ func (s store) publish(ctx context.Context, id, revision int64) (Form, error) {
 	err = tx.QueryRow(ctx, `
 		UPDATE forms SET draft_revision = draft_revision + 1
 		WHERE id = $1 AND draft_revision = $2 AND draft IS NOT NULL
-		RETURNING draft_revision, draft, COALESCE(published_version, 0) + 1
-	`, id, revision).Scan(&form.Revision, &form.Published, &form.PublishedVersion)
+		RETURNING draft_revision, draft, COALESCE(published_version, 0) + 1, job_application
+	`, id, revision).Scan(&form.Revision, &form.Published, &form.PublishedVersion, &form.JobApplication)
 	if err != nil {
 		return Form{}, replaceNoRows(err, errConflict)
 	}

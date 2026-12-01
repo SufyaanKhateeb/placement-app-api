@@ -67,7 +67,7 @@ func TestApprovalGrantsPostgres(t *testing.T) {
 	def := Definition{Title: "Approval access test", Fields: []Field{{ID: "name", Label: "Name", Type: "text", Required: true}}}
 	create := func(definition Definition) Form {
 		t.Helper()
-		form, err := s.create(ctx)
+		form, err := s.create(ctx, false)
 		if err != nil {
 			t.Fatal(err)
 		}

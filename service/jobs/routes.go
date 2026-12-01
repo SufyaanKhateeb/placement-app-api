@@ -12,6 +12,7 @@ import (
 
 	"github.com/SufyaanKhateeb/college-placement-app-api/middlewares"
 	"github.com/SufyaanKhateeb/college-placement-app-api/service/access"
+	"github.com/SufyaanKhateeb/college-placement-app-api/service/forms"
 	"github.com/SufyaanKhateeb/college-placement-app-api/types"
 	"github.com/SufyaanKhateeb/college-placement-app-api/utils"
 	"github.com/jackc/pgx/v5"
@@ -36,6 +37,9 @@ func RegisterRoutes(mux *http.ServeMux, db *pgxpool.Pool, auth types.AuthService
 	mux.Handle("GET "+adminPath, adminSession(h.adminList))
 	mux.Handle("GET "+adminPath+"/{id}", admin(h.adminGet))
 	mux.Handle("GET "+adminPath+"/{id}/applicants", applicantViewer(h.applicants))
+	mux.Handle("GET "+adminPath+"/{id}/applicants/{applicantId}/answers", applicantViewer(h.applicantAnswers))
+	mux.Handle("GET "+adminPath+"/application-forms", admin(h.applicationForms))
+	mux.Handle("GET "+adminPath+"/application-forms/{formId}/{version}", admin(h.previewApplicationForm))
 	mux.Handle("GET "+adminPath+"/audience-roles", admin(h.audienceRoles))
 	mux.Handle("POST "+adminPath+"/audience-preview", admin(h.write(h.audiencePreview)))
 	mux.Handle("POST "+adminPath, admin(h.write(h.create)))
@@ -44,6 +48,7 @@ func RegisterRoutes(mux *http.ServeMux, db *pgxpool.Pool, auth types.AuthService
 	mux.Handle("PUT "+adminPath+"/{id}/application-details", admin(h.write(h.updateApplicationDetails)))
 	mux.Handle("GET /api/v1/jobs", user(h.feed))
 	mux.Handle("GET /api/v1/jobs/{id}", user(h.delivered))
+	mux.Handle("GET /api/v1/jobs/{id}/application", user(h.getApplication))
 	mux.Handle("PUT /api/v1/jobs/{id}/application", user(h.write(h.apply)))
 }
 
@@ -58,12 +63,16 @@ func (h handler) write(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func readInput(w http.ResponseWriter, r *http.Request, input any) bool {
+	return readInputWithLimit(w, r, input, 128<<10)
+}
+
+func readInputWithLimit(w http.ResponseWriter, r *http.Request, input any, limit int64) bool {
 	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if mediaType != "application/json" {
 		utils.WriteJsonError(w, http.StatusUnsupportedMediaType, errors.New("send a JSON request"))
 		return false
 	}
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128<<10))
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(input) != nil || decoder.Decode(new(any)) != io.EOF {
 		utils.WriteJsonError(w, http.StatusBadRequest, errors.New("invalid JSON request"))
@@ -90,6 +99,7 @@ func readCursor(w http.ResponseWriter, r *http.Request) (int64, bool) {
 }
 
 func respond(w http.ResponseWriter, status int, value any, err error) {
+	var invalid forms.AnswerErrors
 	switch {
 	case err == nil:
 		utils.WriteJson(w, status, value)
@@ -101,9 +111,11 @@ func respond(w http.ResponseWriter, status int, value any, err error) {
 		utils.WriteAPIError(w, http.StatusConflict, "job_changed", err, nil)
 	case errors.Is(err, errApplicationsClosed):
 		utils.WriteAPIError(w, http.StatusConflict, "applications_closed", err, nil)
-	case errors.Is(err, errFormConfirmationRequired):
-		utils.WriteAPIError(w, http.StatusConflict, "form_confirmation_required", err, nil)
-	case errors.Is(err, errInvalidAudience), errors.Is(err, errIncompleteDraft):
+	case errors.Is(err, errApplicationFormChanged):
+		utils.WriteAPIError(w, http.StatusConflict, "version_changed", err, nil)
+	case errors.As(err, &invalid):
+		utils.WriteAPIError(w, http.StatusUnprocessableEntity, "invalid_answers", invalid, invalid)
+	case errors.Is(err, errInvalidAudience), errors.Is(err, errIncompleteDraft), errors.Is(err, errInvalidApplicationForm):
 		utils.WriteJsonError(w, http.StatusBadRequest, err)
 	default:
 		var databaseError interface{ SQLState() string }
