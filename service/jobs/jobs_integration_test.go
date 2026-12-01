@@ -95,7 +95,8 @@ func TestJobPublicationPostgres(t *testing.T) {
 	publisher := account("publisher", false, true)
 	account("denied-admin", false, true)
 	account("verified", true, false)
-	roleOnly := account("role-only", false, false)
+	roleOnly := account("role-only", true, false)
+	unverifiedRole := account("unverified-role", false, false)
 	overlap := account("overlap", true, false)
 	approval := account("approval", false, false)
 	outsider := account("outsider", false, false)
@@ -106,6 +107,7 @@ func TestJobPublicationPostgres(t *testing.T) {
 	exec("INSERT INTO access_assignments VALUES ('user',$1,$2)", outsider, publisherRole)
 	exec("INSERT INTO access_assignments VALUES ('user',$1,$3), ('user',$2,$3), ('user',$2,$4)",
 		roleOnly, overlap, firstRole, secondRole)
+	exec("INSERT INTO access_assignments VALUES ('user',$1,$2)", unverifiedRole, firstRole)
 	const verificationForm = `{"title":"Job fixture verification","description":"","fields":[{"id":"note","label":"Note","type":"text","required":false}]}`
 	if err := pool.QueryRow(ctx, "INSERT INTO forms (draft) VALUES ($1::jsonb) RETURNING id", verificationForm).Scan(&formID); err != nil {
 		t.Fatal(err)
@@ -159,6 +161,36 @@ func TestJobPublicationPostgres(t *testing.T) {
 	check(request(http.MethodPost, adminPath, "outsider", "{}"), http.StatusForbidden)
 	check(request(http.MethodGet, adminPath+"/audience-roles", "publisher", ""), http.StatusOK)
 
+	previewPath := adminPath + "/audience-preview"
+	roleTarget := fmt.Sprintf(`{"roleIds":[%d,%d,%d]}`, secondRole, firstRole, firstRole)
+	verifiedTarget := `{"verifiedUsers":true}`
+	combinedTarget := fmt.Sprintf(`{"verifiedUsers":true,"roleIds":[%d,%d]}`, firstRole, secondRole)
+	check(request(http.MethodPost, previewPath, "denied-admin", roleTarget), http.StatusForbidden)
+	check(request(http.MethodPost, previewPath, "outsider", roleTarget), http.StatusForbidden)
+	check(request(http.MethodPost, previewPath, "publisher", "{}"), http.StatusBadRequest)
+	check(request(http.MethodPost, previewPath, "publisher", `{"roleIds":[9223372036854775807]}`), http.StatusBadRequest)
+	estimate := func(target string) int64 {
+		t.Helper()
+		response := request(http.MethodPost, previewPath, "publisher", target)
+		check(response, http.StatusOK)
+		var result struct {
+			RecipientCount int64 `json:"recipientCount"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		return result.RecipientCount
+	}
+	if got := estimate(roleTarget); got != 3 {
+		t.Fatalf("role preview counted %d recipients, want 3", got)
+	}
+	if got := estimate(verifiedTarget); got < 3 {
+		t.Fatalf("verified preview counted %d recipients, want at least 3", got)
+	}
+	if got := estimate(combinedTarget); got < 4 {
+		t.Fatalf("combined preview counted %d recipients, want at least 4", got)
+	}
+
 	const details = `{"company":"Example Company","title":"Summer internship","description":"Work with the team.","deadline":"2030-08-01T12:00:00Z","applicationInstructions":"Contact placement office"}`
 	job := newJob("{}")
 	adminDetail := fmt.Sprintf("%s/%d", adminPath, job.ID)
@@ -208,7 +240,32 @@ func TestJobPublicationPostgres(t *testing.T) {
 	if strings.TrimSpace(outsideFeed.Body.String()) != `{"items":[]}` {
 		t.Fatalf("unexpected feed for an excluded account: %s", outsideFeed.Body)
 	}
+	check(request(http.MethodGet, userDetail, "unverified-role", ""), http.StatusNotFound)
+	unverifiedFeed := request(http.MethodGet, "/api/v1/jobs", "unverified-role", "")
+	check(unverifiedFeed, http.StatusOK)
+	if strings.TrimSpace(unverifiedFeed.Body.String()) != `{"items":[]}` {
+		t.Fatalf("unexpected feed for an unverified role member: %s", unverifiedFeed.Body)
+	}
+	var unverifiedDelivery bool
+	if err := pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM job_deliveries WHERE job_id=$1 AND user_id=$2)",
+		job.ID, unverifiedRole).Scan(&unverifiedDelivery); err != nil || unverifiedDelivery {
+		t.Fatalf("unverified role member received a delivery: %t, %v", unverifiedDelivery, err)
+	}
+
+	// A delivered post is hidden if the recipient loses placement verification.
+	exec("UPDATE app_user SET verified=false WHERE id=$1", roleOnly)
+	check(request(http.MethodGet, userDetail, "role-only", ""), http.StatusNotFound)
+	lostVerificationFeed := request(http.MethodGet, "/api/v1/jobs", "role-only", "")
+	check(lostVerificationFeed, http.StatusOK)
+	if strings.TrimSpace(lostVerificationFeed.Body.String()) != `{"items":[]}` {
+		t.Fatalf("unexpected feed after loss of verification: %s", lostVerificationFeed.Body)
+	}
+	exec("UPDATE app_user SET verified=true WHERE id=$1", roleOnly)
+	check(request(http.MethodGet, userDetail, "role-only", ""), http.StatusOK)
+
+	// Later role grants and verification do not change the publication snapshot.
 	exec("INSERT INTO access_assignments VALUES ('user',$1,$2)", outsider, firstRole)
+	exec("UPDATE app_user SET verified=true WHERE id=$1", outsider)
 	check(request(http.MethodGet, userDetail, "outsider", ""), http.StatusNotFound)
 	var eventCount, matchingCount int
 	if err := pool.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE detail->>'recipientCount'=$2)
@@ -221,7 +278,7 @@ func TestJobPublicationPostgres(t *testing.T) {
 		allowed, excluded string
 	}{
 		{fmt.Sprintf(`{"roleIds":[%d]}`, firstRole), "role-only", "verified"},
-		{`{"verifiedUsers":true}`, "verified", "role-only"},
+		{`{"verifiedUsers":true}`, "verified", "unverified-role"},
 	} {
 		post := newJob(details)
 		response := request(http.MethodPut, fmt.Sprintf("%s/%d/publication", adminPath, post.ID), "publisher",
@@ -231,4 +288,24 @@ func TestJobPublicationPostgres(t *testing.T) {
 		check(request(http.MethodGet, detail, tc.allowed, ""), http.StatusOK)
 		check(request(http.MethodGet, detail, tc.excluded, ""), http.StatusNotFound)
 	}
+	check(request(http.MethodPost, adminPath, "publisher", `{"kind":"invalid"}`), http.StatusBadRequest)
+	plain := newJob(`{"kind":"post"}`)
+	plainPath := fmt.Sprintf("%s/%d", adminPath, plain.ID)
+	plainTarget := `{"audience":{"verifiedUsers":true},"revision":`
+	check(request(http.MethodPut, plainPath+"/publication", "publisher", plainTarget+`1}`), http.StatusBadRequest)
+	plain = readJob(request(http.MethodPut, plainPath+"/draft", "publisher",
+		`{"revision":1,"kind":"post","description":"Campus briefing 🎓","location":"Room 104"}`), http.StatusOK)
+	if plain.Kind != "post" || plain.Location != "Room 104" || plain.Company != "" || plain.Title != "" {
+		t.Fatalf("unexpected plain draft: %+v", plain)
+	}
+	check(request(http.MethodPut, plainPath+"/publication", "publisher", plainTarget+`2}`), http.StatusOK)
+	plainDetail := fmt.Sprintf("/api/v1/jobs/%d", plain.ID)
+	deliveredPlain := request(http.MethodGet, plainDetail, "verified", "")
+	check(deliveredPlain, http.StatusOK)
+	var studentPost opportunity
+	if err := json.Unmarshal(deliveredPlain.Body.Bytes(), &studentPost); err != nil ||
+		studentPost.Kind != "post" || studentPost.Description != "Campus briefing 🎓" || studentPost.Location != "Room 104" {
+		t.Fatalf("unexpected delivered plain post: %+v, %v", studentPost, err)
+	}
+	check(request(http.MethodGet, plainDetail, "unverified-role", ""), http.StatusNotFound)
 }

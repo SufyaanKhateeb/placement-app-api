@@ -18,11 +18,13 @@ const pageSize = 50
 
 var (
 	errInvalidAudience = errors.New("choose verified users or valid audience roles")
-	errIncompleteDraft = errors.New("company, title, and description are required to publish")
+	errIncompleteDraft = errors.New("post text is required, and job opportunities also need a company and job title")
 	errConflict        = errors.New("the job has changed or is already published")
 )
 
 type draft struct {
+	Kind                    string     `json:"kind"`
+	Location                string     `json:"location"`
 	Company                 string     `json:"company"`
 	Title                   string     `json:"title"`
 	Description             string     `json:"description"`
@@ -33,6 +35,15 @@ type draft struct {
 }
 
 func (d *draft) normalize() error {
+	switch d.Kind {
+	case "", "job":
+		d.Kind = "job"
+	case "post":
+		d.Company, d.Title, d.Requirements, d.Contact, d.ApplicationInstructions = "", "", "", "", ""
+		d.Deadline = nil
+	default:
+		return errors.New("choose a blank post or job opportunity")
+	}
 	for _, field := range []struct {
 		value *string
 		name  string
@@ -40,7 +51,7 @@ func (d *draft) normalize() error {
 	}{
 		{&d.Company, "company", 160}, {&d.Title, "title", 160}, {&d.Description, "description", 10000},
 		{&d.Requirements, "requirements", 5000}, {&d.Contact, "contact", 320},
-		{&d.ApplicationInstructions, "application instructions", 5000},
+		{&d.ApplicationInstructions, "application instructions", 5000}, {&d.Location, "location", 160},
 	} {
 		*field.value = strings.TrimSpace(*field.value)
 		if utf8.RuneCountInString(*field.value) > field.limit || strings.ContainsRune(*field.value, 0) {
@@ -96,7 +107,7 @@ type page[T opportunity | adminOpportunity] struct {
 }
 
 const visibleColumns = `j.id, j.company, j.title, j.description, j.requirements, j.deadline,
-	j.contact, j.application_instructions, j.published_at`
+	j.contact, j.application_instructions, j.published_at, j.post_kind, j.location`
 const adminColumns = visibleColumns + `, j.revision, j.created_at, j.publisher_type, j.publisher_id,
 	j.verified_audience, j.audience_role_ids, j.recipient_count`
 
@@ -108,7 +119,7 @@ func scanOpportunity(row pgx.Row) (opportunity, error) {
 
 func (j *opportunity) destinations() []any {
 	return []any{&j.ID, &j.Company, &j.Title, &j.Description, &j.Requirements,
-		&j.Deadline, &j.Contact, &j.ApplicationInstructions, &j.PublishedAt}
+		&j.Deadline, &j.Contact, &j.ApplicationInstructions, &j.PublishedAt, &j.Kind, &j.Location}
 }
 
 func scanAdmin(row pgx.Row) (adminOpportunity, error) {
@@ -127,9 +138,9 @@ func scanAdmin(row pgx.Row) (adminOpportunity, error) {
 
 func createDraft(ctx context.Context, tx pgx.Tx, input draft) (adminOpportunity, error) {
 	return scanAdmin(tx.QueryRow(ctx, `
-		INSERT INTO job_opportunities AS j (company, title, description, requirements, deadline, contact, application_instructions)
-		VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING `+adminColumns,
-		input.Company, input.Title, input.Description, input.Requirements, input.Deadline, input.Contact, input.ApplicationInstructions))
+		INSERT INTO job_opportunities AS j (company, title, description, requirements, deadline, contact, application_instructions, post_kind, location)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING `+adminColumns,
+		input.Company, input.Title, input.Description, input.Requirements, input.Deadline, input.Contact, input.ApplicationInstructions, input.Kind, input.Location))
 }
 
 func updateDraft(ctx context.Context, tx pgx.Tx, id int64, revision int, input draft) (adminOpportunity, error) {
@@ -143,14 +154,28 @@ func updateDraft(ctx context.Context, tx pgx.Tx, id int64, revision int, input d
 	return scanAdmin(tx.QueryRow(ctx, `
 		UPDATE job_opportunities AS j
 		SET company=$2, title=$3, description=$4, requirements=$5, deadline=$6, contact=$7,
-		    application_instructions=$8, revision=revision+1
+		    application_instructions=$8, post_kind=$9, location=$10, revision=revision+1
 		WHERE id=$1 RETURNING `+adminColumns,
-		id, input.Company, input.Title, input.Description, input.Requirements, input.Deadline, input.Contact, input.ApplicationInstructions))
+		id, input.Company, input.Title, input.Description, input.Requirements, input.Deadline, input.Contact, input.ApplicationInstructions, input.Kind, input.Location))
 }
 
 func lockOpportunity(ctx context.Context, tx pgx.Tx, id int64) (adminOpportunity, error) {
 	return scanAdmin(tx.QueryRow(ctx, "SELECT "+adminColumns+" FROM job_opportunities j WHERE j.id=$1 FOR UPDATE", id))
 }
+
+const placementVerifiedSQL = `(u.verified OR EXISTS (
+	SELECT 1 FROM form_verifications v
+	JOIN form_submissions sub ON sub.id=v.submission_id WHERE sub.user_id=u.id
+))`
+
+const recipientIDsSQL = `
+	SELECT u.id AS user_id FROM app_user u
+	WHERE ` + placementVerifiedSQL + ` AND ($1 OR u.id IN (
+		SELECT account_id FROM access_assignments WHERE account_type='user' AND role_id=ANY($2::bigint[])
+		UNION ALL
+		SELECT user_id FROM (` + access.UserApprovalRoleGrantsSQL + `) grants WHERE role_id=ANY($2::bigint[])
+	))
+`
 
 func publish(ctx context.Context, tx pgx.Tx, id int64, revision int, target audience, publisher types.TokenInput) (adminOpportunity, error) {
 	current, err := lockOpportunity(ctx, tx, id)
@@ -166,7 +191,7 @@ func publish(ctx context.Context, tx pgx.Tx, id int64, revision int, target audi
 		}
 		return current, errConflict
 	}
-	if current.Company == "" || current.Title == "" || current.Description == "" {
+	if current.Description == "" || (current.Kind == "job" && (current.Company == "" || current.Title == "")) {
 		return current, errIncompleteDraft
 	}
 	var roleCount int
@@ -177,22 +202,12 @@ func publish(ctx context.Context, tx pgx.Tx, id int64, revision int, target audi
 		return current, errInvalidAudience
 	}
 
-	// A single statement snapshots the union of both audience selectors.
+	// Snapshot the same deduplicated audience used by the estimate.
 	deliveries, err := tx.Exec(ctx, `
 		INSERT INTO job_deliveries (user_id, job_id)
-		SELECT recipients.user_id, $1
-		FROM (
-			SELECT id AS user_id FROM app_user WHERE $2 AND verified
-			UNION
-			SELECT sub.user_id FROM form_verifications v
-			JOIN form_submissions sub ON sub.id=v.submission_id WHERE $2
-			UNION
-			SELECT account_id FROM access_assignments WHERE account_type='user' AND role_id=ANY($3::bigint[])
-			UNION
-			SELECT user_id FROM (`+access.UserApprovalRoleGrantsSQL+`) grants WHERE role_id=ANY($3::bigint[])
-		) recipients
+		SELECT recipients.user_id, $3 FROM (`+recipientIDsSQL+`) recipients
 		ON CONFLICT (user_id, job_id) DO NOTHING
-	`, id, target.VerifiedUsers, target.RoleIDs)
+	`, target.VerifiedUsers, target.RoleIDs, id)
 	if err != nil {
 		return current, err
 	}
