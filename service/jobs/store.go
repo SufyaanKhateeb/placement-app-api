@@ -40,7 +40,7 @@ func (d *draft) normalize() error {
 		d.Kind = "job"
 	case "post":
 		d.Company, d.Title, d.Requirements, d.Contact, d.ApplicationInstructions = "", "", "", "", ""
-		d.ApplicationFormURL = ""
+		d.ApplicationFormID, d.ApplicationFormVersion = 0, 0
 		d.Deadline = nil
 	default:
 		return errors.New("choose a blank post or job opportunity")
@@ -109,7 +109,8 @@ type page[T any] struct {
 }
 
 const visibleColumns = `j.id, j.company, j.title, j.description, j.requirements, j.deadline,
-	j.contact, j.application_instructions, j.application_form_url, j.published_at, j.post_kind, j.location`
+	j.contact, j.application_instructions, COALESCE(j.application_form_id,0), COALESCE(j.application_form_version,0),
+	j.published_at, j.post_kind, j.location`
 const adminColumns = visibleColumns + `, j.revision, j.created_at, j.publisher_type, j.publisher_id,
 	j.verified_audience, j.audience_role_ids, j.recipient_count, j.application_revision`
 
@@ -128,7 +129,8 @@ func scanDelivered(row pgx.Row) (deliveredOpportunity, error) {
 
 func (j *opportunity) destinations() []any {
 	return []any{&j.ID, &j.Company, &j.Title, &j.Description, &j.Requirements,
-		&j.Deadline, &j.Contact, &j.ApplicationInstructions, &j.ApplicationFormURL, &j.PublishedAt, &j.Kind, &j.Location}
+		&j.Deadline, &j.Contact, &j.ApplicationInstructions, &j.ApplicationFormID, &j.ApplicationFormVersion,
+		&j.PublishedAt, &j.Kind, &j.Location}
 }
 
 func scanAdmin(row pgx.Row) (adminOpportunity, error) {
@@ -146,11 +148,15 @@ func scanAdmin(row pgx.Row) (adminOpportunity, error) {
 }
 
 func createDraft(ctx context.Context, tx pgx.Tx, input draft) (adminOpportunity, error) {
+	if err := input.validateForm(ctx, tx); err != nil {
+		return adminOpportunity{}, err
+	}
 	return scanAdmin(tx.QueryRow(ctx, `
-		INSERT INTO job_opportunities AS j (company, title, description, requirements, deadline, contact, application_instructions, application_form_url, post_kind, location)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING `+adminColumns,
+		INSERT INTO job_opportunities AS j (company, title, description, requirements, deadline, contact,
+		    application_instructions, application_form_id, application_form_version, post_kind, location)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8::bigint,0), NULLIF($9::integer,0), $10, $11) RETURNING `+adminColumns,
 		input.Company, input.Title, input.Description, input.Requirements, input.Deadline, input.Contact,
-		input.ApplicationInstructions, input.ApplicationFormURL, input.Kind, input.Location))
+		input.ApplicationInstructions, input.ApplicationFormID, input.ApplicationFormVersion, input.Kind, input.Location))
 }
 
 func updateDraft(ctx context.Context, tx pgx.Tx, id int64, revision int, input draft) (adminOpportunity, error) {
@@ -161,13 +167,17 @@ func updateDraft(ctx context.Context, tx pgx.Tx, id int64, revision int, input d
 	if current.PublishedAt != nil || current.Revision != revision {
 		return current, errConflict
 	}
+	if err := input.validateForm(ctx, tx); err != nil {
+		return current, err
+	}
 	return scanAdmin(tx.QueryRow(ctx, `
 		UPDATE job_opportunities AS j
 		SET company=$2, title=$3, description=$4, requirements=$5, deadline=$6, contact=$7,
-		    application_instructions=$8, application_form_url=$9, post_kind=$10, location=$11, revision=revision+1
+		    application_instructions=$8, application_form_id=NULLIF($9::bigint,0),
+		    application_form_version=NULLIF($10::integer,0), post_kind=$11, location=$12, revision=revision+1
 		WHERE id=$1 RETURNING `+adminColumns,
 		id, input.Company, input.Title, input.Description, input.Requirements, input.Deadline, input.Contact,
-		input.ApplicationInstructions, input.ApplicationFormURL, input.Kind, input.Location))
+		input.ApplicationInstructions, input.ApplicationFormID, input.ApplicationFormVersion, input.Kind, input.Location))
 }
 
 func lockOpportunity(ctx context.Context, tx pgx.Tx, id int64) (adminOpportunity, error) {

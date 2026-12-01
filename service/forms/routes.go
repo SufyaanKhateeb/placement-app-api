@@ -143,11 +143,13 @@ func adminFormLocation(id int64) string {
 
 func (h handler) create(w http.ResponseWriter, r *http.Request) {
 	// Require JSON so a browser form on another site cannot create a draft.
-	var input struct{}
+	var input struct {
+		JobApplication bool `json:"jobApplication"`
+	}
 	if !readJSON(w, r, &input) {
 		return
 	}
-	form, err := h.store.create(r.Context())
+	form, err := h.store.create(r.Context(), input.JobApplication)
 	if err == nil {
 		w.Header().Set("Location", adminFormLocation(form.ID))
 	}
@@ -255,7 +257,7 @@ func writeResult(w http.ResponseWriter, status int, result any, err error) {
 		utils.WriteAPIError(w, http.StatusConflict, "draft_changed", err, nil)
 	case errors.Is(err, errNotFound):
 		utils.WriteJsonError(w, http.StatusNotFound, err)
-	case errors.Is(err, errEmptyForm), errors.Is(err, errInvalidFollowUp), errors.Is(err, errInvalidApprovalRole):
+	case errors.Is(err, errEmptyForm), errors.Is(err, errInvalidFollowUp), errors.Is(err, errInvalidApprovalRole), errors.Is(err, errJobApprovalSettings):
 		utils.WriteJsonError(w, http.StatusBadRequest, err)
 	default:
 		var databaseError interface{ SQLState() string }

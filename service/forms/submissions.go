@@ -37,9 +37,9 @@ type submissionInput struct {
 	Values   map[string]json.RawMessage `json:"values"`
 }
 
-type answerErrors map[string]string
+type AnswerErrors map[string]string
 
-func (answerErrors) Error() string { return "correct the highlighted answers" }
+func (AnswerErrors) Error() string { return "correct the highlighted answers" }
 
 func (h handler) getMySubmission(w http.ResponseWriter, r *http.Request) {
 	id, ok := readID(w, r)
@@ -79,7 +79,7 @@ func (h handler) submitAnswers(revision, includeLocation bool) http.HandlerFunc 
 			}
 		}
 
-		var invalid answerErrors
+		var invalid AnswerErrors
 		switch {
 		case errors.As(err, &invalid):
 			utils.WriteAPIError(w, http.StatusUnprocessableEntity, "invalid_answers", invalid, invalid)
@@ -154,7 +154,7 @@ func (s store) submit(ctx context.Context, id int64, user int, input submissionI
 		return submission{}, errPublishedVersionChanged
 	}
 
-	result.Values, err = checkedAnswers(result.Definition, input.Values)
+	result.Values, err = CheckAnswers(result.Definition, input.Values)
 	if err != nil {
 		return submission{}, err
 	}
@@ -184,7 +184,7 @@ func (s store) resubmit(ctx context.Context, id int64, user int, input submissio
 		return submission{}, errSubmissionChanged
 	}
 
-	result.Values, err = checkedAnswers(result.Definition, input.Values)
+	result.Values, err = CheckAnswers(result.Definition, input.Values)
 	if err != nil {
 		return submission{}, err
 	}
@@ -199,9 +199,10 @@ func (s store) resubmit(ctx context.Context, id int64, user int, input submissio
 	return result, tx.Commit(ctx)
 }
 
-func checkedAnswers(definition Definition, values map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+// CheckAnswers validates a response and keeps only fields from the published definition.
+func CheckAnswers(definition Definition, values map[string]json.RawMessage) (map[string]json.RawMessage, error) {
 	if problems := definition.validateValues(values); len(problems) != 0 {
-		return nil, answerErrors(problems)
+		return nil, AnswerErrors(problems)
 	}
 	answers := make(map[string]json.RawMessage, len(definition.Fields))
 	for _, field := range definition.Fields {

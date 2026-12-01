@@ -20,6 +20,7 @@ type ApprovalAction struct {
 var roleKeyPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 var errInvalidFollowUp = errors.New("select another published form that requires an approval grant")
 var errInvalidApprovalRole = errors.New("select a role eligible for form approval")
+var errJobApprovalSettings = errors.New("job application forms use the job audience and cannot grant access or roles")
 
 func (a *ApprovalAction) validate() error {
 	if a == nil {
@@ -85,7 +86,7 @@ func checkFollowUp(ctx context.Context, db formRowReader, formID int64, action *
         SELECT EXISTS (
             SELECT 1 FROM forms f
             JOIN form_versions v ON v.form_id = f.id AND v.version = f.published_version
-            WHERE f.id = $1 AND v.definition->'requiresApprovalGrant' = 'true'::jsonb
+            WHERE f.id = $1 AND NOT f.job_application AND v.definition->'requiresApprovalGrant' = 'true'::jsonb
         )
     `, action.FormID).Scan(&eligible)
 	if err != nil {
@@ -99,7 +100,7 @@ func checkFollowUp(ctx context.Context, db formRowReader, formID int64, action *
 
 // This expression uses aliases f (form) and v (published version).
 // A previously submitted response stays visible after future visibility changes.
-const publishedFormAccess = `(
+const publishedFormAccess = `NOT f.job_application AND (
     $3::boolean
     OR v.definition->'requiresApprovalGrant' IS DISTINCT FROM 'true'::jsonb
     OR EXISTS (

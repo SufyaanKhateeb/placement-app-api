@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SufyaanKhateeb/college-placement-app-api/service/forms"
 	"github.com/SufyaanKhateeb/college-placement-app-api/types"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -42,7 +43,7 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 	fixture := fmt.Sprintf("jobs-%d", time.Now().UnixNano())
 	sessions := fixtureSessions{claims: make(map[string]types.CustomClaims)}
 	var jobs, roles []int64
-	var formID, submissionID int64
+	var formID, submissionID, jobFormID int64
 	t.Cleanup(func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -57,6 +58,9 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 		run("DELETE FROM form_submissions WHERE id=$1", submissionID)
 		run("DELETE FROM form_versions WHERE form_id=$1", formID)
 		run("DELETE FROM forms WHERE id=$1", formID)
+		run("UPDATE forms SET draft='{}', published_version=NULL WHERE id=$1", jobFormID)
+		run("DELETE FROM form_versions WHERE form_id=$1", jobFormID)
+		run("DELETE FROM forms WHERE id=$1", jobFormID)
 		run("DELETE FROM app_user WHERE email LIKE $1", fixture+"-%@example.invalid")
 		run("DELETE FROM access_roles WHERE id=ANY($1::bigint[])", roles)
 	})
@@ -102,6 +106,7 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 	approval := account("approval", false, false)
 	outsider := account("outsider", false, false)
 	publisherRole := role("publisher", false, "jobs.publish")
+	exec("INSERT INTO access_role_permissions VALUES ($1,'forms.manage')", publisherRole)
 	viewerRole := role("applicant-viewer", false, "jobs.applicants.view")
 	firstRole := role("audience-one", true, "forms.browse")
 	secondRole := role("audience-two", true, "forms.browse")
@@ -125,6 +130,7 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 
 	mux := http.NewServeMux()
 	RegisterRoutes(mux, pool, sessions, "https://example.invalid")
+	forms.RegisterRoutes(mux, pool, sessions, "https://example.invalid")
 	request := func(method, path, who, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(body)).WithContext(ctx)
 		r.Header.Set("Content-Type", "application/json")
@@ -410,22 +416,65 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 		t.Fatalf("invalid last applicant page: %+v", pageTwo)
 	}
 
-	const shortForm = "https://forms.gle/Responder_123"
-	const longForm = "https://docs.google.com/forms/d/e/Responder_456/viewform?usp=pp_url&entry.123=CV%20ready"
+	const formDefinition = `{"title":"Company questions","description":"","fields":[{"id":"question","label":"Why this role?","type":"text","required":true}]}`
+	readForm := func(response *httptest.ResponseRecorder, status int) forms.Form {
+		t.Helper()
+		check(response, status)
+		var form forms.Form
+		if err := json.Unmarshal(response.Body.Bytes(), &form); err != nil {
+			t.Fatal(err)
+		}
+		return form
+	}
+	form := readForm(request(http.MethodPost, "/api/v1/admin/forms", "publisher", `{"jobApplication":true}`), http.StatusCreated)
+	jobFormID = form.ID
+	if !form.JobApplication {
+		t.Fatal("the form builder did not create a job application form")
+	}
+	builderPath := fmt.Sprintf("/api/v1/admin/forms/%d", form.ID)
+	snapshot := fmt.Sprintf(`"applicationFormId":%d,"applicationFormVersion":1`, form.ID)
+	attachment := details[:len(details)-1] + "," + snapshot + "}"
+	check(request(http.MethodPost, adminPath, "publisher", attachment), http.StatusBadRequest)
+	check(request(http.MethodPut, builderPath+"/draft", "publisher",
+		fmt.Sprintf(`{"revision":%d,"draft":%s}`, form.Revision,
+			strings.Replace(formDefinition, `"description":""`, `"description":"","requiresApprovalGrant":true`, 1))), http.StatusBadRequest)
+	saveForm := func(revision int64, definition string) forms.Form {
+		t.Helper()
+		draft := readForm(request(http.MethodPut, builderPath+"/draft", "publisher",
+			fmt.Sprintf(`{"revision":%d,"draft":%s}`, revision, definition)), http.StatusOK)
+		return readForm(request(http.MethodPost, builderPath+"/versions", "publisher",
+			fmt.Sprintf(`{"revision":%d}`, draft.Revision)), http.StatusCreated)
+	}
+	form = saveForm(form.Revision, formDefinition)
+	choices := request(http.MethodGet, adminPath+"/application-forms", "publisher", "")
+	check(choices, http.StatusOK)
+	if !strings.Contains(choices.Body.String(), "Company questions") {
+		t.Fatal("published job form is missing from the job composer")
+	}
+	check(request(http.MethodGet, fmt.Sprintf("%s/application-forms/%d/1", adminPath, form.ID), "publisher", ""), http.StatusOK)
+	standalonePath := fmt.Sprintf("/api/v1/forms/%d", form.ID)
+	directory := request(http.MethodGet, "/api/v1/forms", "verified", "")
+	check(directory, http.StatusOK)
+	if strings.Contains(directory.Body.String(), "Company questions") {
+		t.Fatal("a job application form was exposed in the student form directory")
+	}
+	check(request(http.MethodGet, standalonePath, "verified", ""), http.StatusNotFound)
+	check(request(http.MethodPost, standalonePath+"/submissions", "verified",
+		`{"version":1,"values":{"question":"Example"}}`), http.StatusNotFound)
 	check(request(http.MethodPost, adminPath, "publisher",
-		`{"applicationFormUrl":"https://docs.google.com/forms/d/PrivateForm/edit"}`), http.StatusBadRequest)
-	formDraft := newJob(details[:len(details)-1] + `,"applicationFormUrl":"` + longForm + `"}`)
-	if formDraft.ApplicationFormURL != longForm {
-		t.Fatalf("draft lost its form link: %+v", formDraft)
+		fmt.Sprintf(`{"applicationFormId":%d,"applicationFormVersion":1}`, formID)), http.StatusBadRequest)
+	formDraft := newJob(attachment)
+	if formDraft.ApplicationFormID != form.ID || formDraft.ApplicationFormVersion != 1 {
+		t.Fatalf("draft lost its application form: %+v", formDraft)
 	}
 
 	editPath := adminDetail + "/application-details"
-	edit := fmt.Sprintf(`{"revision":1,"applicationInstructions":"Bring your CV","applicationFormUrl":%q}`, shortForm)
+	edit := `{"revision":1,"applicationInstructions":"Bring your CV",` + snapshot + "}"
 	check(request(http.MethodPut, editPath, "applicant-viewer", edit), http.StatusForbidden)
 	check(request(http.MethodPut, fmt.Sprintf("%s/%d/application-details", adminPath, formDraft.ID), "publisher", edit), http.StatusNotFound)
-	check(request(http.MethodPut, editPath, "publisher", `{"revision":1,"applicationFormUrl":"https://example.invalid"}`), http.StatusBadRequest)
+	check(request(http.MethodPut, editPath, "publisher", `{"revision":1,"applicationFormId":123}`), http.StatusBadRequest)
 	edited := readJob(request(http.MethodPut, editPath, "publisher", edit), http.StatusOK)
-	if edited.ApplicationRevision != 2 || edited.Revision != first.Revision || edited.ApplicationFormURL != shortForm ||
+	if edited.ApplicationRevision != 2 || edited.Revision != first.Revision || edited.ApplicationFormID != form.ID ||
 		edited.ApplicationInstructions != "Bring your CV" || edited.RecipientCount != first.RecipientCount ||
 		edited.PublishedAt == nil || !edited.PublishedAt.Equal(*first.PublishedAt) {
 		t.Fatalf("unexpected published job after editing application details: %+v", edited)
@@ -434,38 +483,59 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 	check(request(http.MethodPut, editPath, "publisher", `{"revision":1,"applicationInstructions":"Old edit"}`), http.StatusConflict)
 	check(request(http.MethodPut, publication, "publisher", combined), http.StatusOK)
 
-	detail := request(http.MethodGet, userDetail, "verified", "")
+	editForm := readForm(request(http.MethodPost, builderPath+"/drafts", "publisher",
+		fmt.Sprintf(`{"revision":%d}`, form.Revision)), http.StatusCreated)
+	saveForm(editForm.Revision, strings.Replace(formDefinition, "Why this role?", "Why this company?", 1))
+	detail := request(http.MethodGet, applicationPath, "verified", "")
 	check(detail, http.StatusOK)
-	if !strings.Contains(detail.Body.String(), shortForm) || strings.Contains(detail.Body.String(), "appliedAt") {
-		t.Fatalf("viewing the linked job should show the form without recording an application: %s", detail.Body)
+	if !strings.Contains(detail.Body.String(), "Why this role?") || strings.Contains(detail.Body.String(), "appliedAt") {
+		t.Fatalf("opening the job's form should show the attached version without recording an application: %s", detail.Body)
 	}
+	check(request(http.MethodGet, applicationPath, "outsider", ""), http.StatusNotFound)
 	check(request(http.MethodPut, applicationPath, "verified", ""), http.StatusConflict)
-	check(request(http.MethodPut, applicationPath, "verified", `{"submittedFormUrl":"`+longForm+`"}`), http.StatusConflict)
-	check(request(http.MethodPut, applicationPath, "outsider", `{"submittedFormUrl":"`+shortForm+`"}`), http.StatusNotFound)
-	confirmation := `{"submittedFormUrl":"` + shortForm + `"}`
-	receipt := request(http.MethodPut, applicationPath, "verified", confirmation)
-	check(receipt, http.StatusOK)
-	var externalReceipt applicationReceipt
-	if err := json.Unmarshal(receipt.Body.Bytes(), &externalReceipt); err != nil || !externalReceipt.FormSelfReported || externalReceipt.AppliedAt.IsZero() {
-		t.Fatalf("unexpected external receipt: %s, %v", receipt.Body, err)
+	check(request(http.MethodPut, applicationPath, "verified", fmt.Sprintf(`{"formId":%d,"version":2,"values":{}}`, form.ID)), http.StatusConflict)
+	invalidAnswers := request(http.MethodPut, applicationPath, "verified", fmt.Sprintf(`{"formId":%d,"version":1,"values":{}}`, form.ID))
+	check(invalidAnswers, http.StatusUnprocessableEntity)
+	if !strings.Contains(invalidAnswers.Body.String(), `"question":`) {
+		t.Fatalf("expected a field validation error: %s", invalidAnswers.Body)
 	}
-	repeat := request(http.MethodPut, applicationPath, "verified", confirmation)
+	submit := fmt.Sprintf(`{"formId":%d,"version":1,"values":{"question":"I enjoy Go"}}`, form.ID)
+	check(request(http.MethodPut, applicationPath, "outsider", submit), http.StatusNotFound)
+	receipt := request(http.MethodPut, applicationPath, "verified", submit)
+	check(receipt, http.StatusOK)
+	var application applicationReceipt
+	if err := json.Unmarshal(receipt.Body.Bytes(), &application); err != nil || application.FormSelfReported || application.AppliedAt.IsZero() {
+		t.Fatalf("unexpected in-app receipt: %s, %v", receipt.Body, err)
+	}
+	repeat := request(http.MethodPut, applicationPath, "verified", strings.Replace(submit, "I enjoy Go", "Different answer", 1))
 	check(repeat, http.StatusOK)
 	if repeat.Body.String() != receipt.Body.String() {
-		t.Fatalf("repeat confirmation returned a different receipt: %s", repeat.Body)
+		t.Fatalf("repeat submission returned a different receipt: %s", repeat.Body)
 	}
 	applicantRows := readApplications("")
-	if applicantRows.Items[0].UserID != verified || !applicantRows.Items[0].FormSelfReported ||
-		applicantRows.Items[1].FormSelfReported {
-		t.Fatalf("application method was not recorded per applicant: %+v", applicantRows.Items[:2])
+	if applicantRows.Items[0].UserID != verified || !applicantRows.Items[0].HasAnswers || applicantRows.Items[1].HasAnswers {
+		t.Fatalf("application answers were not recorded per applicant: %+v", applicantRows.Items[:2])
 	}
 	cleared := readJob(request(http.MethodPut, editPath, "publisher", `{"revision":2}`), http.StatusOK)
-	if cleared.ApplicationFormURL != "" || cleared.ApplicationInstructions != "" {
+	if cleared.ApplicationFormID != 0 || cleared.ApplicationInstructions != "" {
 		t.Fatalf("published application details were not cleared: %+v", cleared)
 	}
-	afterRemoval := request(http.MethodPut, applicationPath, "verified", confirmation)
+	answersPath := fmt.Sprintf("%s/%d/answers", applicantsPath, applicantRows.Items[0].ID)
+	check(request(http.MethodGet, answersPath, "publisher", ""), http.StatusForbidden)
+	for _, view := range []struct{ path, who string }{{answersPath, "applicant-viewer"}, {applicationPath, "verified"}} {
+		saved := request(http.MethodGet, view.path, view.who, "")
+		check(saved, http.StatusOK)
+		if !strings.Contains(saved.Body.String(), "I enjoy Go") || !strings.Contains(saved.Body.String(), "Why this role?") {
+			t.Fatalf("saved response lost its original answers or form version: %s", saved.Body)
+		}
+	}
+	afterRemoval := request(http.MethodPut, applicationPath, "verified", submit)
 	check(afterRemoval, http.StatusOK)
 	if afterRemoval.Body.String() != receipt.Body.String() {
-		t.Fatalf("removing the link changed the original receipt: %s", afterRemoval.Body)
+		t.Fatalf("removing the form changed the original receipt: %s", afterRemoval.Body)
 	}
+	check(request(http.MethodPut, fmt.Sprintf("%s/%d/application-details", adminPath, expired.ID), "publisher", edit), http.StatusOK)
+	expiredApplication := fmt.Sprintf("/api/v1/jobs/%d/application", expired.ID)
+	check(request(http.MethodGet, expiredApplication, "verified", ""), http.StatusConflict)
+	check(request(http.MethodPut, expiredApplication, "verified", submit), http.StatusConflict)
 }
