@@ -101,7 +101,7 @@ type adminOpportunity struct {
 	RecipientCount int64     `json:"recipientCount"`
 }
 
-type page[T opportunity | adminOpportunity] struct {
+type page[T any] struct {
 	Items      []T   `json:"items"`
 	NextBefore int64 `json:"nextBefore,omitempty"`
 }
@@ -111,9 +111,15 @@ const visibleColumns = `j.id, j.company, j.title, j.description, j.requirements,
 const adminColumns = visibleColumns + `, j.revision, j.created_at, j.publisher_type, j.publisher_id,
 	j.verified_audience, j.audience_role_ids, j.recipient_count`
 
-func scanOpportunity(row pgx.Row) (opportunity, error) {
-	var j opportunity
-	err := row.Scan(j.destinations()...)
+type deliveredOpportunity struct {
+	opportunity
+	AcceptsApplications bool       `json:"acceptsApplications"`
+	AppliedAt           *time.Time `json:"appliedAt,omitempty"`
+}
+
+func scanDelivered(row pgx.Row) (deliveredOpportunity, error) {
+	var j deliveredOpportunity
+	err := row.Scan(append(j.destinations(), &j.AcceptsApplications, &j.AppliedAt)...)
 	return j, err
 }
 

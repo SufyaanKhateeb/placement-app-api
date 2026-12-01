@@ -26,7 +26,7 @@ func (s fixtureSessions) VerifyToken(cookie string) (*jwt.Token, error) {
 	return &jwt.Token{Valid: ok, Claims: &claims}, nil
 }
 
-func TestJobPublicationPostgres(t *testing.T) {
+func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 	database := os.Getenv("PLACEMENT_TEST_DATABASE_URL")
 	if database == "" {
 		t.Skip("requires a migrated test database in PLACEMENT_TEST_DATABASE_URL")
@@ -93,6 +93,7 @@ func TestJobPublicationPostgres(t *testing.T) {
 		return id
 	}
 	publisher := account("publisher", false, true)
+	viewer := account("applicant-viewer", false, true)
 	account("denied-admin", false, true)
 	account("verified", true, false)
 	roleOnly := account("role-only", true, false)
@@ -101,9 +102,12 @@ func TestJobPublicationPostgres(t *testing.T) {
 	approval := account("approval", false, false)
 	outsider := account("outsider", false, false)
 	publisherRole := role("publisher", false, "jobs.publish")
+	viewerRole := role("applicant-viewer", false, "jobs.applicants.view")
 	firstRole := role("audience-one", true, "forms.browse")
 	secondRole := role("audience-two", true, "forms.browse")
 	exec("INSERT INTO admin_membership_roles VALUES ($1,$2)", publisher, publisherRole)
+	exec("INSERT INTO admin_membership_roles VALUES ($1,$2)", viewer, viewerRole)
+	exec("INSERT INTO access_assignments VALUES ('user',$1,$2)", roleOnly, viewerRole)
 	exec("INSERT INTO access_assignments VALUES ('user',$1,$2)", outsider, publisherRole)
 	exec("INSERT INTO access_assignments VALUES ('user',$1,$3), ('user',$2,$3), ('user',$2,$4)",
 		roleOnly, overlap, firstRole, secondRole)
@@ -200,6 +204,7 @@ func TestJobPublicationPostgres(t *testing.T) {
 	check(request(http.MethodPut, publication, "denied-admin", combined), http.StatusForbidden)
 	check(request(http.MethodPut, publication, "publisher", `{"revision":1,"audience":{"verifiedUsers":true}}`), http.StatusBadRequest)
 	check(request(http.MethodGet, userDetail, "verified", ""), http.StatusNotFound)
+	check(request(http.MethodPut, userDetail+"/application", "verified", ""), http.StatusNotFound)
 	updated := readJob(request(http.MethodPut, adminDetail+"/draft", "publisher", `{"revision":1,`+details[1:]), http.StatusOK)
 	if updated.Revision != 2 || updated.Deadline == nil {
 		t.Fatalf("updated draft missing fields: %+v", updated)
@@ -308,4 +313,100 @@ func TestJobPublicationPostgres(t *testing.T) {
 		t.Fatalf("unexpected delivered plain post: %+v, %v", studentPost, err)
 	}
 	check(request(http.MethodGet, plainDetail, "unverified-role", ""), http.StatusNotFound)
+
+	applicationPath := userDetail + "/application"
+	applicantsPath := adminDetail + "/applicants"
+	check(request(http.MethodPut, applicationPath, "", ""), http.StatusUnauthorized)
+	check(request(http.MethodPut, applicationPath, "outsider", ""), http.StatusNotFound)
+	check(request(http.MethodPut, plainDetail+"/application", "verified", ""), http.StatusConflict)
+	check(request(http.MethodGet, applicantsPath, "publisher", ""), http.StatusForbidden)
+	check(request(http.MethodGet, applicantsPath, "role-only", ""), http.StatusForbidden)
+	check(request(http.MethodGet, adminDetail, "applicant-viewer", ""), http.StatusForbidden)
+	check(request(http.MethodGet, adminPath, "denied-admin", ""), http.StatusForbidden)
+	viewerJobs := request(http.MethodGet, adminPath, "applicant-viewer", "")
+	check(viewerJobs, http.StatusOK)
+	if !strings.Contains(viewerJobs.Body.String(), "Summer internship") || strings.Contains(viewerJobs.Body.String(), "Campus briefing") {
+		t.Fatalf("applicant viewer should only see published opportunities: %s", viewerJobs.Body)
+	}
+
+	readApplications := func(before string) applicantPage {
+		t.Helper()
+		response := request(http.MethodGet, applicantsPath+before, "applicant-viewer", "")
+		check(response, http.StatusOK)
+		var result applicantPage
+		if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	if empty := readApplications(""); empty.Items == nil || len(empty.Items) != 0 {
+		t.Fatalf("expected an empty applicant list, got %+v", empty)
+	}
+
+	for i := 0; i < cap(results); i++ {
+		go func() { results <- request(http.MethodPut, applicationPath, "approval", "") }()
+	}
+	var appliedAt time.Time
+	for i := 0; i < cap(results); i++ {
+		response := <-results
+		check(response, http.StatusOK)
+		var receipt applicationReceipt
+		if err := json.Unmarshal(response.Body.Bytes(), &receipt); err != nil || receipt.AppliedAt.IsZero() {
+			t.Fatalf("invalid application receipt: %+v, %v", receipt, err)
+		}
+		if i == 0 {
+			appliedAt = receipt.AppliedAt
+		} else if !appliedAt.Equal(receipt.AppliedAt) {
+			t.Fatalf("duplicate request changed timestamp from %s to %s", appliedAt, receipt.AppliedAt)
+		}
+	}
+	single := readApplications("")
+	if single.Title != first.Title || len(single.Items) != 1 || single.Items[0].UserID != approval ||
+		single.Items[0].Email != fixture+"-approval@example.invalid" || !single.Items[0].AppliedAt.Equal(appliedAt) {
+		t.Fatalf("unexpected application list: %+v", single)
+	}
+	for _, tc := range []struct {
+		who         string
+		wantApplied bool
+	}{{"approval", true}, {"role-only", false}} {
+		response := request(http.MethodGet, userDetail, tc.who, "")
+		check(response, http.StatusOK)
+		var detail deliveredOpportunity
+		if err := json.Unmarshal(response.Body.Bytes(), &detail); err != nil ||
+			!detail.AcceptsApplications || (detail.AppliedAt != nil) != tc.wantApplied ||
+			(detail.AppliedAt != nil && !detail.AppliedAt.Equal(appliedAt)) {
+			t.Fatalf("incorrect personal application status for %s: %+v, %v", tc.who, detail, err)
+		}
+		feed := request(http.MethodGet, "/api/v1/jobs", tc.who, "")
+		check(feed, http.StatusOK)
+		if strings.Contains(feed.Body.String(), `"appliedAt"`) != tc.wantApplied {
+			t.Fatalf("incorrect application status in %s's feed: %s", tc.who, feed.Body)
+		}
+	}
+	exec("UPDATE app_user SET verified=false WHERE id=$1", roleOnly)
+	check(request(http.MethodPut, applicationPath, "role-only", ""), http.StatusNotFound)
+
+	expired := newJob(strings.ReplaceAll(details, "2030-08-01", "2000-08-01"))
+	check(request(http.MethodPut, fmt.Sprintf("%s/%d/publication", adminPath, expired.ID), "publisher",
+		`{"revision":1,"audience":{"verifiedUsers":true}}`), http.StatusOK)
+	check(request(http.MethodPut, fmt.Sprintf("/api/v1/jobs/%d/application", expired.ID), "verified", ""), http.StatusConflict)
+
+	// Seed enough additional deliveries and applications to cross a page boundary.
+	exec(`WITH users AS (
+		INSERT INTO app_user (firstname, lastname, email, password, verified)
+		SELECT 'Job', 'Fixture', $1 || '-paged-' || n || '@example.invalid', 'unused', true
+		FROM generate_series(1, $2::integer) n RETURNING id
+	)
+	INSERT INTO job_deliveries (user_id, job_id) SELECT id, $3 FROM users`, fixture, pageSize, job.ID)
+	exec(`INSERT INTO job_applications (user_id, job_id)
+		SELECT d.user_id, d.job_id FROM job_deliveries d JOIN app_user u ON u.id=d.user_id
+		WHERE d.job_id=$1 AND u.email LIKE $2`, job.ID, fixture+"-paged-%@example.invalid")
+	pageOne := readApplications("")
+	if len(pageOne.Items) != pageSize || pageOne.NextBefore != pageOne.Items[pageSize-1].ID {
+		t.Fatalf("invalid first applicant page: %d items, cursor %d", len(pageOne.Items), pageOne.NextBefore)
+	}
+	pageTwo := readApplications(fmt.Sprintf("?before=%d", pageOne.NextBefore))
+	if len(pageTwo.Items) != 1 || pageTwo.Items[0].UserID != approval || pageTwo.NextBefore != 0 {
+		t.Fatalf("invalid last applicant page: %+v", pageTwo)
+	}
 }

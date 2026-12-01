@@ -311,8 +311,32 @@ func TestAdminInvitationAndPromotionPostgres(t *testing.T) {
 	check(http.StatusForbidden, send("POST", invites, inviteBody, promoted))
 	check(http.StatusGone, send("POST", accept, "{}", beforeRevocation, revokedCookie))
 	check(http.StatusBadGateway, send("POST", invites, fmt.Sprintf(`{"email":%q}`, address("delivery-failure")), manager))
-	if audit := check(http.StatusOK, send("GET", "/admin/access/audit", "", manager)).Body.String(); !strings.Contains(audit, "admin.promoted") ||
-		!strings.Contains(audit, "admin.invitation_accepted") || !strings.Contains(audit, "admin.invited") || !strings.Contains(audit, inviteEmail) {
-		t.Fatalf("missing invitation or promotion history: %s", audit)
+	expectedAudit := map[string]string{
+		"admin.promoted":            memberEmail,
+		"admin.invitation_accepted": inviteEmail,
+		"admin.invited":             inviteEmail,
+	}
+	auditPath := "/admin/access/audit"
+	for len(expectedAudit) > 0 {
+		response := check(http.StatusOK, send("GET", auditPath, "", manager))
+		var entries []struct {
+			ID     int64  `json:"id"`
+			Action string `json:"action"`
+			Detail struct {
+				Email string `json:"email"`
+			} `json:"detail"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &entries); err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) == 0 {
+			t.Fatalf("missing audit events for fixture: %v", expectedAudit)
+		}
+		for _, entry := range entries {
+			if email, expected := expectedAudit[entry.Action]; expected && entry.Detail.Email == email {
+				delete(expectedAudit, entry.Action)
+			}
+		}
+		auditPath = fmt.Sprintf("/admin/access/audit?before=%d", entries[len(entries)-1].ID)
 	}
 }
