@@ -1,9 +1,11 @@
 package jobs
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"time"
 
 	"github.com/SufyaanKhateeb/college-placement-app-api/middlewares"
@@ -11,19 +13,32 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const deliveredJobs = ` FROM job_deliveries d
+const deliveredJoins = ` FROM job_deliveries d
 	JOIN job_opportunities j ON j.id=d.job_id
 	JOIN app_user u ON u.id=d.user_id
-	LEFT JOIN job_applications a ON a.user_id=d.user_id AND a.job_id=d.job_id
-	WHERE d.user_id=$1 AND j.published_at IS NOT NULL AND ` + placementVerifiedSQL
+	LEFT JOIN job_applications a ON a.user_id=d.user_id AND a.job_id=d.job_id`
+const deliveredScope = ` WHERE d.user_id=$1 AND j.published_at IS NOT NULL AND ` + placementVerifiedSQL
+const deliveredJobs = deliveredJoins + deliveredScope
 
 const publishedOpportunitySQL = `j.published_at IS NOT NULL AND j.post_kind='job'`
 const acceptsApplicationsSQL = `j.post_kind='job' AND (j.deadline IS NULL OR j.deadline > statement_timestamp())`
+const applicationFormJoins = `
+	LEFT JOIN form_versions current_form ON (current_form.form_id,current_form.version)=(j.application_form_id,j.application_form_version)
+	LEFT JOIN form_versions saved_form ON (saved_form.form_id,saved_form.version)=(a.form_id,a.form_version)`
+
+// Compare questions independently of their order and the form title or description.
+const applicationUpdatePendingSQL = `(` + acceptsApplicationsSQL + ` AND a.id IS NOT NULL AND current_form.form_id IS NOT NULL
+	AND (saved_form.form_id IS NULL OR NOT (
+		(current_form.definition->'fields') @> (saved_form.definition->'fields') AND
+		(current_form.definition->'fields') <@ (saved_form.definition->'fields')
+	)))`
+
 const selectDelivered = `SELECT ` + visibleColumns + `, (` + acceptsApplicationsSQL + `),
 	a.applied_at, COALESCE(a.form_self_reported, false)` + deliveredJobs
 
 var errApplicationsClosed = errors.New("this opportunity is closed to applications")
-var errApplicationFormChanged = errors.New("the application form changed. Open the current form before applying")
+var errApplicationFormChanged = errors.New("the application form changed. Open the current form before submitting")
+var errNoApplicationUpdate = errors.New("no application update is pending")
 
 type applicationReceipt struct {
 	AppliedAt        time.Time `json:"appliedAt"`
@@ -31,11 +46,39 @@ type applicationReceipt struct {
 }
 
 type applicationView struct {
-	Form      *forms.PublishedForm       `json:"form,omitempty"`
-	AppliedAt *time.Time                 `json:"appliedAt,omitempty"`
-	Values    map[string]json.RawMessage `json:"values,omitempty"`
-	JobTitle  string                     `json:"jobTitle,omitempty"`
-	Company   string                     `json:"company,omitempty"`
+	Form          *forms.PublishedForm       `json:"form,omitempty"`
+	AppliedAt     *time.Time                 `json:"appliedAt,omitempty"`
+	Values        map[string]json.RawMessage `json:"values,omitempty"`
+	JobTitle      string                     `json:"jobTitle,omitempty"`
+	Company       string                     `json:"company,omitempty"`
+	UpdatePending bool                       `json:"updatePending,omitempty"`
+}
+
+type pendingApplicationUpdate struct {
+	ID      int64  `json:"id"`
+	Title   string `json:"title"`
+	Company string `json:"company"`
+}
+
+func (h handler) pendingApplicationUpdates(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	cursor, ok := readCursor(w, r)
+	if !ok {
+		return
+	}
+	session, _ := middlewares.Session(r.Context())
+	rows, err := h.db.Query(r.Context(), "SELECT j.id, j.title, j.company"+deliveredJoins+applicationFormJoins+deliveredScope+
+		" AND "+applicationUpdatePendingSQL+" AND ($2::bigint=0 OR j.id<$2) ORDER BY j.id DESC LIMIT $3",
+		session.Id, cursor, pageSize+1)
+	var result page[pendingApplicationUpdate]
+	if err == nil {
+		result.Items, err = pgx.CollectRows(rows, pgx.RowToStructByPos[pendingApplicationUpdate])
+		if len(result.Items) > pageSize {
+			result.Items = result.Items[:pageSize]
+			result.NextBefore = result.Items[pageSize-1].ID
+		}
+	}
+	respond(w, http.StatusOK, result, err)
 }
 
 func (h handler) getApplication(w http.ResponseWriter, r *http.Request) {
@@ -48,26 +91,28 @@ func (h handler) getApplication(w http.ResponseWriter, r *http.Request) {
 	session, _ := middlewares.Session(ctx)
 	var result applicationView
 	var accepts bool
-	var form forms.PublishedForm
-	var definition *forms.Definition
-	err := h.db.QueryRow(ctx, "SELECT "+acceptsApplicationsSQL+`, j.title, j.company, a.applied_at, a.answers,
-		COALESCE(v.form_id,0), COALESCE(v.version,0), v.definition
-		FROM job_deliveries d
-		JOIN job_opportunities j ON j.id=d.job_id
-		JOIN app_user u ON u.id=d.user_id
-		LEFT JOIN job_applications a ON a.user_id=d.user_id AND a.job_id=d.job_id
-		LEFT JOIN form_versions v ON (v.form_id,v.version)=(
-			CASE WHEN a.id IS NULL THEN j.application_form_id ELSE a.form_id END,
-			CASE WHEN a.id IS NULL THEN j.application_form_version ELSE a.form_version END)
-		WHERE d.user_id=$1 AND d.job_id=$2 AND `+publishedOpportunitySQL+" AND "+placementVerifiedSQL, session.Id, id).
-		Scan(&accepts, &result.JobTitle, &result.Company, &result.AppliedAt, &result.Values, &form.ID, &form.Version, &definition)
+	var current, saved forms.PublishedForm
+	var currentDefinition, savedDefinition *forms.Definition
+	err := h.db.QueryRow(ctx, "SELECT "+acceptsApplicationsSQL+", "+applicationUpdatePendingSQL+`,
+		j.title, j.company, a.applied_at, a.answers,
+		COALESCE(current_form.form_id,0), COALESCE(current_form.version,0), current_form.definition,
+		COALESCE(saved_form.form_id,0), COALESCE(saved_form.version,0), saved_form.definition`+
+		deliveredJoins+applicationFormJoins+deliveredScope+" AND d.job_id=$2 AND j.post_kind='job'", session.Id, id).
+		Scan(&accepts, &result.UpdatePending, &result.JobTitle, &result.Company, &result.AppliedAt, &result.Values,
+			&current.ID, &current.Version, &currentDefinition, &saved.ID, &saved.Version, &savedDefinition)
 	if err == nil {
 		switch {
 		case result.AppliedAt == nil && !accepts:
 			err = errApplicationsClosed
-		case definition != nil:
-			form.Definition = *definition
-			result.Form = &form
+		case currentDefinition != nil && (result.AppliedAt == nil || result.UpdatePending):
+			current.Definition = *currentDefinition
+			result.Form = &current
+			if result.UpdatePending {
+				result.Values = compatibleAnswers(savedDefinition, current.Definition, result.Values)
+			}
+		case savedDefinition != nil:
+			saved.Definition = *savedDefinition
+			result.Form = &saved
 		case result.AppliedAt == nil:
 			err = pgx.ErrNoRows
 		}
@@ -75,16 +120,48 @@ func (h handler) getApplication(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, result, err)
 }
 
+func compatibleAnswers(saved *forms.Definition, current forms.Definition, answers map[string]json.RawMessage) map[string]json.RawMessage {
+	if saved == nil {
+		return nil
+	}
+	fields := make(map[string]forms.Field, len(saved.Fields))
+	for _, field := range saved.Fields {
+		fields[field.ID] = field
+	}
+	values := make(map[string]json.RawMessage)
+	for _, field := range current.Fields {
+		if value, ok := answers[field.ID]; ok && reflect.DeepEqual(fields[field.ID], field) {
+			values[field.ID] = value
+		}
+	}
+	return values
+}
+
+type applicationInput struct {
+	FormID  int64                      `json:"formId"`
+	Version int                        `json:"version"`
+	Values  map[string]json.RawMessage `json:"values"`
+	Update  bool                       `json:"update,omitempty"`
+}
+
+func (input applicationInput) matches(formID *int64, version *int) bool {
+	return formID != nil && input.FormID == *formID && input.Version == *version && input.Values != nil
+}
+
+func (input applicationInput) checkAnswers(ctx context.Context, tx pgx.Tx) (map[string]json.RawMessage, error) {
+	form, err := readApplicationForm(ctx, tx, input.FormID, input.Version)
+	if err != nil {
+		return nil, err
+	}
+	return forms.CheckAnswers(form.Definition, input.Values)
+}
+
 func (h handler) apply(w http.ResponseWriter, r *http.Request) {
 	id, ok := readPositive(w, r.PathValue("id"), "job ID")
 	if !ok {
 		return
 	}
-	var input struct {
-		FormID  int64                      `json:"formId"`
-		Version int                        `json:"version"`
-		Values  map[string]json.RawMessage `json:"values"`
-	}
+	var input applicationInput
 	if r.ContentLength != 0 && !readInputWithLimit(w, r, &input, 3<<20) {
 		return
 	}
@@ -92,6 +169,9 @@ func (h handler) apply(w http.ResponseWriter, r *http.Request) {
 	session, _ := middlewares.Session(ctx)
 	var result applicationReceipt
 	err := pgx.BeginFunc(ctx, h.db, func(tx pgx.Tx) error {
+		if input.Update {
+			return updateApplication(ctx, tx, session.Id, id, input, &result)
+		}
 		var accepts bool
 		var receivedAt time.Time
 		var formID *int64
@@ -113,14 +193,10 @@ func (h handler) apply(w http.ResponseWriter, r *http.Request) {
 		}
 		var answers any
 		if formID != nil {
-			if input.FormID != *formID || input.Version != *formVersion || input.Values == nil {
+			if !input.matches(formID, formVersion) {
 				return errApplicationFormChanged
 			}
-			form, err := readApplicationForm(ctx, tx, *formID, *formVersion)
-			if err != nil {
-				return err
-			}
-			answers, err = forms.CheckAnswers(form.Definition, input.Values)
+			answers, err = input.checkAnswers(ctx, tx)
 			if err != nil {
 				return err
 			}
@@ -140,6 +216,47 @@ func (h handler) apply(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 	respond(w, http.StatusOK, result, err)
+}
+
+func updateApplication(ctx context.Context, tx pgx.Tx, userID int, jobID int64, input applicationInput, receipt *applicationReceipt) error {
+	// Hold the job's attachment and serialize updates to this delivery. A fresh
+	// statement then sees any earlier submit and rechecks access and the deadline.
+	var id int64
+	err := tx.QueryRow(ctx, "SELECT d.job_id"+deliveredJobs+
+		" AND d.job_id=$2 AND j.post_kind='job' FOR SHARE OF j FOR NO KEY UPDATE OF d", userID, jobID).Scan(&id)
+	if err != nil {
+		return err
+	}
+	var accepts, pending, savedCurrent bool
+	var formID *int64
+	var version *int
+	err = tx.QueryRow(ctx, "SELECT "+acceptsApplicationsSQL+", "+applicationUpdatePendingSQL+`,
+		(a.form_id,a.form_version) IS NOT DISTINCT FROM (j.application_form_id,j.application_form_version),
+		j.application_form_id, j.application_form_version, a.applied_at, a.form_self_reported`+
+		deliveredJoins+applicationFormJoins+deliveredScope+" AND d.job_id=$2 AND a.id IS NOT NULL", userID, jobID).
+		Scan(&accepts, &pending, &savedCurrent, &formID, &version, &receipt.AppliedAt, &receipt.FormSelfReported)
+	if err != nil {
+		return err
+	}
+	if !accepts {
+		return errApplicationsClosed
+	}
+	if !input.matches(formID, version) {
+		return errApplicationFormChanged
+	}
+	if savedCurrent {
+		return nil
+	}
+	if !pending {
+		return errNoApplicationUpdate
+	}
+	answers, err := input.checkAnswers(ctx, tx)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `UPDATE job_applications SET form_id=$3, form_version=$4, answers=$5
+		WHERE user_id=$1 AND job_id=$2`, userID, jobID, input.FormID, input.Version, answers)
+	return err
 }
 
 type applicant struct {
