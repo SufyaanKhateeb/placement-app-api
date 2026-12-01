@@ -12,22 +12,31 @@ import (
 const deliveredJobs = ` FROM job_deliveries d
 	JOIN job_opportunities j ON j.id=d.job_id
 	JOIN app_user u ON u.id=d.user_id
+	LEFT JOIN job_applications a ON a.user_id=d.user_id AND a.job_id=d.job_id
 	WHERE d.user_id=$1 AND j.published_at IS NOT NULL AND ` + placementVerifiedSQL
 
 const publishedOpportunitySQL = `j.published_at IS NOT NULL AND j.post_kind='job'`
 const acceptsApplicationsSQL = `j.post_kind='job' AND (j.deadline IS NULL OR j.deadline > statement_timestamp())`
 const selectDelivered = `SELECT ` + visibleColumns + `, (` + acceptsApplicationsSQL + `),
-	(SELECT applied_at FROM job_applications a WHERE a.user_id=d.user_id AND a.job_id=d.job_id)` + deliveredJobs
+	a.applied_at, COALESCE(a.form_self_reported, false)` + deliveredJobs
 
 var errApplicationsClosed = errors.New("this opportunity is closed to applications")
+var errFormConfirmationRequired = errors.New("the application form changed or needs confirmation. Refresh the job, submit the current form, and confirm here")
 
 type applicationReceipt struct {
-	AppliedAt time.Time `json:"appliedAt"`
+	AppliedAt        time.Time `json:"appliedAt"`
+	FormSelfReported bool      `json:"formSelfReported,omitempty"`
 }
 
 func (h handler) apply(w http.ResponseWriter, r *http.Request) {
 	id, ok := readPositive(w, r.PathValue("id"), "job ID")
 	if !ok {
+		return
+	}
+	var input struct {
+		SubmittedFormURL string `json:"submittedFormUrl"`
+	}
+	if r.ContentLength != 0 && !readInput(w, r, &input) {
 		return
 	}
 	ctx := r.Context()
@@ -36,23 +45,34 @@ func (h handler) apply(w http.ResponseWriter, r *http.Request) {
 	err := pgx.BeginFunc(ctx, h.db, func(tx pgx.Tx) error {
 		var accepts bool
 		var receivedAt time.Time
-		err := tx.QueryRow(ctx, "SELECT "+acceptsApplicationsSQL+", statement_timestamp()"+deliveredJobs+
-			" AND d.job_id=$2 FOR KEY SHARE OF d", session.Id, id).Scan(&accepts, &receivedAt)
+		var formURL string
+		var appliedAt *time.Time
+		err := tx.QueryRow(ctx, "SELECT "+acceptsApplicationsSQL+", statement_timestamp(), j.application_form_url, "+
+			"a.applied_at, COALESCE(a.form_self_reported, false)"+deliveredJobs+
+			" AND d.job_id=$2 FOR SHARE OF j FOR KEY SHARE OF d", session.Id, id).
+			Scan(&accepts, &receivedAt, &formURL, &appliedAt, &result.FormSelfReported)
 		if err != nil {
 			return err
+		}
+		if appliedAt != nil {
+			result.AppliedAt = *appliedAt
+			return nil
 		}
 		if !accepts {
 			return errApplicationsClosed
 		}
+		if formURL != input.SubmittedFormURL {
+			return errFormConfirmationRequired
+		}
 
 		err = tx.QueryRow(ctx, `
-			INSERT INTO job_applications (user_id, job_id, applied_at) VALUES ($1, $2, $3)
-			ON CONFLICT (user_id, job_id) DO NOTHING RETURNING applied_at
-		`, session.Id, id, receivedAt).Scan(&result.AppliedAt)
+			INSERT INTO job_applications (user_id, job_id, applied_at, form_self_reported) VALUES ($1, $2, $3, $4)
+			ON CONFLICT (user_id, job_id) DO NOTHING RETURNING applied_at, form_self_reported
+		`, session.Id, id, receivedAt, formURL != "").Scan(&result.AppliedAt, &result.FormSelfReported)
 		if errors.Is(err, pgx.ErrNoRows) {
 			// A separate statement also sees a concurrent insert that just won the conflict.
-			return tx.QueryRow(ctx, `SELECT applied_at FROM job_applications WHERE user_id=$1 AND job_id=$2`,
-				session.Id, id).Scan(&result.AppliedAt)
+			return tx.QueryRow(ctx, `SELECT applied_at, form_self_reported FROM job_applications WHERE user_id=$1 AND job_id=$2`,
+				session.Id, id).Scan(&result.AppliedAt, &result.FormSelfReported)
 		}
 		return err
 	})
@@ -60,12 +80,13 @@ func (h handler) apply(w http.ResponseWriter, r *http.Request) {
 }
 
 type applicant struct {
-	ID        int64     `json:"id"`
-	UserID    int       `json:"userId"`
-	FirstName string    `json:"firstName"`
-	LastName  string    `json:"lastName"`
-	Email     string    `json:"email"`
-	AppliedAt time.Time `json:"appliedAt"`
+	ID               int64     `json:"id"`
+	UserID           int       `json:"userId"`
+	FirstName        string    `json:"firstName"`
+	LastName         string    `json:"lastName"`
+	Email            string    `json:"email"`
+	AppliedAt        time.Time `json:"appliedAt"`
+	FormSelfReported bool      `json:"formSelfReported,omitempty"`
 }
 
 type applicantPage struct {
@@ -95,7 +116,7 @@ func (h handler) applicants(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rows, err := h.db.Query(ctx, `
-		SELECT a.id, a.user_id, u.firstname, u.lastname, u.email, a.applied_at
+		SELECT a.id, a.user_id, u.firstname, u.lastname, u.email, a.applied_at, a.form_self_reported
 		FROM job_applications a JOIN app_user u ON u.id=a.user_id
 		WHERE a.job_id=$1 AND ($2::bigint=0 OR a.id<$2)
 		ORDER BY a.id DESC LIMIT $3

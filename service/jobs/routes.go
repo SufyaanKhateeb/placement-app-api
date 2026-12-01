@@ -41,6 +41,7 @@ func RegisterRoutes(mux *http.ServeMux, db *pgxpool.Pool, auth types.AuthService
 	mux.Handle("POST "+adminPath, admin(h.write(h.create)))
 	mux.Handle("PUT "+adminPath+"/{id}/draft", admin(h.write(h.update)))
 	mux.Handle("PUT "+adminPath+"/{id}/publication", admin(h.write(h.publish)))
+	mux.Handle("PUT "+adminPath+"/{id}/application-details", admin(h.write(h.updateApplicationDetails)))
 	mux.Handle("GET /api/v1/jobs", user(h.feed))
 	mux.Handle("GET /api/v1/jobs/{id}", user(h.delivered))
 	mux.Handle("PUT /api/v1/jobs/{id}/application", user(h.write(h.apply)))
@@ -96,10 +97,12 @@ func respond(w http.ResponseWriter, status int, value any, err error) {
 		utils.WriteJsonError(w, http.StatusNotFound, errors.New("job opportunity not found"))
 	case errors.Is(err, access.ErrDenied):
 		utils.WriteJsonError(w, http.StatusForbidden, err)
-	case errors.Is(err, errConflict):
+	case errors.Is(err, errConflict), errors.Is(err, errApplicationDetailsChanged):
 		utils.WriteAPIError(w, http.StatusConflict, "job_changed", err, nil)
 	case errors.Is(err, errApplicationsClosed):
 		utils.WriteAPIError(w, http.StatusConflict, "applications_closed", err, nil)
+	case errors.Is(err, errFormConfirmationRequired):
+		utils.WriteAPIError(w, http.StatusConflict, "form_confirmation_required", err, nil)
 	case errors.Is(err, errInvalidAudience), errors.Is(err, errIncompleteDraft):
 		utils.WriteJsonError(w, http.StatusBadRequest, err)
 	default:
@@ -189,7 +192,7 @@ func validRevision(w http.ResponseWriter, revision int) bool {
 	if revision > 0 {
 		return true
 	}
-	utils.WriteJsonError(w, http.StatusBadRequest, errors.New("a draft revision is required"))
+	utils.WriteJsonError(w, http.StatusBadRequest, errors.New("a job revision is required"))
 	return false
 }
 
