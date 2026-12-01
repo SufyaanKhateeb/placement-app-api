@@ -34,6 +34,7 @@ func RegisterRoutes(mux *http.ServeMux, db *pgxpool.Pool, auth types.AuthService
 	mux.Handle("GET "+adminPath, admin(h.adminList))
 	mux.Handle("GET "+adminPath+"/{id}", admin(h.adminGet))
 	mux.Handle("GET "+adminPath+"/audience-roles", admin(h.audienceRoles))
+	mux.Handle("POST "+adminPath+"/audience-preview", admin(h.write(h.audiencePreview)))
 	mux.Handle("POST "+adminPath, admin(h.write(h.create)))
 	mux.Handle("PUT "+adminPath+"/{id}/draft", admin(h.write(h.update)))
 	mux.Handle("PUT "+adminPath+"/{id}/publication", admin(h.write(h.publish)))
@@ -222,8 +223,33 @@ func (h handler) audienceRoles(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, roles, err)
 }
 
-const deliveredJobs = ` FROM job_deliveries d JOIN job_opportunities j ON j.id=d.job_id
-	WHERE d.user_id=$1 AND j.published_at IS NOT NULL`
+func (h handler) audiencePreview(w http.ResponseWriter, r *http.Request) {
+	var target audience
+	if !readInput(w, r, &target) {
+		return
+	}
+	if err := target.normalize(); err != nil {
+		respond(w, http.StatusOK, nil, err)
+		return
+	}
+	var result struct {
+		RecipientCount int64 `json:"recipientCount"`
+	}
+	var roleCount int
+	err := h.db.QueryRow(r.Context(), `
+		SELECT (SELECT count(*) FROM access_roles WHERE id=ANY($2::bigint[])),
+		       (SELECT count(*) FROM (`+recipientIDsSQL+`) recipients)
+	`, target.VerifiedUsers, target.RoleIDs).Scan(&roleCount, &result.RecipientCount)
+	if err == nil && roleCount != len(target.RoleIDs) {
+		err = errInvalidAudience
+	}
+	respond(w, http.StatusOK, result, err)
+}
+
+const deliveredJobs = ` FROM job_deliveries d
+	JOIN job_opportunities j ON j.id=d.job_id
+	JOIN app_user u ON u.id=d.user_id
+	WHERE d.user_id=$1 AND j.published_at IS NOT NULL AND ` + placementVerifiedSQL
 
 func (h handler) feed(w http.ResponseWriter, r *http.Request) {
 	cursor, ok := readCursor(w, r)
