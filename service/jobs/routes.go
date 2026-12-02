@@ -51,6 +51,8 @@ func RegisterRoutes(mux *http.ServeMux, db *pgxpool.Pool, auth types.AuthService
 	mux.Handle("GET /api/v1/jobs/{id}", user(h.delivered))
 	mux.Handle("GET /api/v1/jobs/{id}/application", user(h.getApplication))
 	mux.Handle("PUT /api/v1/jobs/{id}/application", user(h.write(h.apply)))
+	mux.Handle("GET /api/v1/my-applications", user(h.myApplications))
+	mux.Handle("GET /api/v1/my-applications/{id}", user(h.myApplicationHistory))
 }
 
 func (h handler) write(next http.HandlerFunc) http.HandlerFunc {

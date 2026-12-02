@@ -616,6 +616,49 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 	checkPending("approval", true)
 	checkPending("verified", false)
 	checkPending("overlap", false)
+	const myApplicationsPath = "/api/v1/my-applications"
+	historyPath := fmt.Sprintf("%s/%d", myApplicationsPath, single.Items[0].ID)
+	listApplications := func(who string) page[studentApplication] {
+		t.Helper()
+		response := request(http.MethodGet, myApplicationsPath, who, "")
+		check(response, http.StatusOK)
+		var listed page[studentApplication]
+		if err := json.Unmarshal(response.Body.Bytes(), &listed); err != nil {
+			t.Fatal(err)
+		}
+		return listed
+	}
+	readHistory := func(path, who string) studentApplicationHistory {
+		t.Helper()
+		response := request(http.MethodGet, path, who, "")
+		check(response, http.StatusOK)
+		if response.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal("application history must not be cached")
+		}
+		var history studentApplicationHistory
+		if err := json.Unmarshal(response.Body.Bytes(), &history); err != nil {
+			t.Fatal(err)
+		}
+		return history
+	}
+	check(request(http.MethodGet, myApplicationsPath, "", ""), http.StatusUnauthorized)
+	check(request(http.MethodGet, historyPath, "verified", ""), http.StatusNotFound)
+	check(request(http.MethodGet, historyPath, "applicant-viewer", ""), http.StatusNotFound)
+	if applications := listApplications("approval"); len(applications.Items) != 1 ||
+		applications.Items[0].JobID != job.ID || !applications.Items[0].UpdatePending {
+		t.Fatalf("the older application should still be listed with its update: %+v", applications)
+	}
+	if history := readHistory(historyPath, "approval"); len(history.Submissions) != 1 ||
+		history.Submissions[0].Kind != "initial" || history.Submissions[0].Definition != nil ||
+		history.Submissions[0].SubmittedAt == nil || !history.Submissions[0].SubmittedAt.Equal(appliedAt) {
+		t.Fatalf("the one-click application should record only the original receipt: %+v", history)
+	}
+	verifiedHistoryPath := fmt.Sprintf("%s/%d", myApplicationsPath, applicantRows.Items[0].ID)
+	if history := readHistory(verifiedHistoryPath, "verified"); len(history.Submissions) != 1 ||
+		history.Submissions[0].Kind != "initial" || history.Submissions[0].Definition == nil ||
+		string(history.Submissions[0].Values["question"]) != `"I enjoy Go"` {
+		t.Fatalf("the original in-app answers should be readable: %+v", history)
+	}
 	check(sendUpdate("overlap", 1, `{"question":"No prior application"}`), http.StatusNotFound)
 	view := readView(applicationPath, "approval")
 	if !view.UpdatePending || view.Form == nil || view.Form.Version != 1 || len(view.Values) != 0 ||
@@ -645,6 +688,10 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 	exec("DELETE FROM form_verifications WHERE submission_id=$1", submissionID)
 	checkPending("approval", false)
 	check(request(http.MethodGet, applicationPath, "approval", ""), http.StatusNotFound)
+	check(request(http.MethodGet, historyPath, "approval", ""), http.StatusNotFound)
+	if listed := listApplications("approval"); listed.Items == nil || len(listed.Items) != 0 {
+		t.Fatalf("loss of placement verification should hide applications: %+v", listed)
+	}
 	check(sendUpdate("approval", 2, `{"question":"Access lost"}`), http.StatusNotFound)
 	exec("INSERT INTO form_verifications (submission_id, access_role_id) VALUES ($1,$2)", submissionID, firstRole)
 
@@ -668,6 +715,17 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 	if retried := readView(approvalAnswersPath, "applicant-viewer"); string(retried.Values["question"]) != string(saved.Values["question"]) {
 		t.Fatal("retry overwrote the winning answer")
 	}
+	history := readHistory(historyPath, "approval")
+	entries := history.Submissions
+	if !history.AppliedAt.Equal(appliedAt) || history.UpdatePending || len(entries) != 3 ||
+		entries[0].Kind != "update" || entries[1].Kind != "update" || entries[2].Kind != "initial" ||
+		entries[0].SubmittedAt == nil || entries[1].SubmittedAt == nil || entries[2].SubmittedAt == nil ||
+		entries[0].SubmittedAt.Before(*entries[1].SubmittedAt) || entries[1].SubmittedAt.Before(*entries[2].SubmittedAt) ||
+		entries[0].Definition == nil || entries[1].Definition == nil ||
+		string(entries[0].Values["question"]) != string(saved.Values["question"]) ||
+		string(entries[1].Values["question"]) != `"Original response"` {
+		t.Fatalf("each accepted update should appear once with its own date and saved answers: %+v", history)
+	}
 
 	editForm = readForm(request(http.MethodPost, builderPath+"/drafts", "publisher",
 		fmt.Sprintf(`{"revision":%d}`, form.Revision)), http.StatusCreated)
@@ -679,6 +737,9 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 	exec("UPDATE job_opportunities SET deadline=now() WHERE id=$1", job.ID)
 	checkPending("verified", false)
 	check(sendUpdate("verified", 3, `{"question":"Too late"}`), http.StatusConflict)
+	if history := readHistory(historyPath, "approval"); history.AcceptsApplications || history.UpdatePending || len(history.Submissions) != 3 {
+		t.Fatalf("closing the job should leave its history readable and disable updates: %+v", history)
+	}
 	if closedView := readView(applicationPath, "verified"); closedView.UpdatePending || closedView.Form == nil || closedView.Form.Version != 1 {
 		t.Fatalf("the deadline should leave the existing receipt and saved version readable: %+v", closedView)
 	}
