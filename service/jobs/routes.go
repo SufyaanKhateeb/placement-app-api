@@ -9,6 +9,7 @@ import (
 	"mime"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/SufyaanKhateeb/college-placement-app-api/middlewares"
 	"github.com/SufyaanKhateeb/college-placement-app-api/service/access"
@@ -41,6 +42,7 @@ func RegisterRoutes(mux *http.ServeMux, db *pgxpool.Pool, auth types.AuthService
 	mux.Handle("GET "+adminPath+"/application-forms", admin(h.applicationForms))
 	mux.Handle("GET "+adminPath+"/application-forms/{formId}/{version}", admin(h.previewApplicationForm))
 	mux.Handle("GET "+adminPath+"/audience-roles", admin(h.audienceRoles))
+	mux.Handle("GET "+adminPath+"/company-icon", admin(h.previewCompanyIcon))
 	mux.Handle("POST "+adminPath+"/audience-preview", admin(h.write(h.audiencePreview)))
 	mux.Handle("POST "+adminPath, admin(h.write(h.create)))
 	mux.Handle("PUT "+adminPath+"/{id}/draft", admin(h.write(h.update)))
@@ -49,6 +51,7 @@ func RegisterRoutes(mux *http.ServeMux, db *pgxpool.Pool, auth types.AuthService
 	mux.Handle("GET /api/v1/jobs", user(h.feed))
 	mux.Handle("GET /api/v1/jobs/application-updates", user(h.pendingApplicationUpdates))
 	mux.Handle("GET /api/v1/jobs/{id}", user(h.delivered))
+	mux.Handle("GET /api/v1/jobs/{id}/company-icon", user(h.deliveredCompanyIcon))
 	mux.Handle("GET /api/v1/jobs/{id}/application", user(h.getApplication))
 	mux.Handle("PUT /api/v1/jobs/{id}/application", user(h.write(h.apply)))
 	mux.Handle("GET /api/v1/my-applications", user(h.myApplications))
@@ -279,13 +282,17 @@ func (h handler) audiencePreview(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h handler) feed(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	cursor, ok := readCursor(w, r)
 	if !ok {
 		return
 	}
 	session, _ := middlewares.Session(r.Context())
+	search := strings.TrimSpace(r.URL.Query().Get("q"))
 	rows, err := h.db.Query(r.Context(), selectDelivered+
-		" AND ($2::bigint=0 OR d.job_id<$2) ORDER BY d.job_id DESC LIMIT $3", session.Id, cursor, pageSize+1)
+		` AND ($2::bigint=0 OR d.job_id<$2)
+		  AND ($4='' OR strpos(lower(j.title), lower($4))>0 OR strpos(lower(j.company), lower($4))>0)
+		  ORDER BY d.job_id DESC LIMIT $3`, session.Id, cursor, pageSize+1, search)
 	var result page[deliveredOpportunity]
 	if err == nil {
 		result.Items, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliveredOpportunity, error) { return scanDelivered(row) })

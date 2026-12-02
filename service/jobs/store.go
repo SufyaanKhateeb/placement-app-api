@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -16,6 +17,12 @@ import (
 
 const pageSize = 50
 
+var sourceDomainPattern = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+func validSourceDomain(domain string) bool {
+	return len(domain) <= 253 && sourceDomainPattern.MatchString(domain)
+}
+
 var (
 	errInvalidAudience = errors.New("choose verified users or valid audience roles")
 	errIncompleteDraft = errors.New("post text is required, and job opportunities also need a company and job title")
@@ -26,6 +33,7 @@ type draft struct {
 	Kind         string     `json:"kind"`
 	Location     string     `json:"location"`
 	Company      string     `json:"company"`
+	SourceDomain string     `json:"sourceDomain,omitempty"`
 	Title        string     `json:"title"`
 	Description  string     `json:"description"`
 	Requirements string     `json:"requirements"`
@@ -40,10 +48,15 @@ func (d *draft) normalize() error {
 		d.Kind = "job"
 	case "post":
 		d.Company, d.Title, d.Requirements, d.Contact, d.ApplicationInstructions = "", "", "", "", ""
+		d.SourceDomain = ""
 		d.ApplicationFormID, d.ApplicationFormVersion = 0, 0
 		d.Deadline = nil
 	default:
 		return errors.New("choose a blank post or job opportunity")
+	}
+	d.SourceDomain = strings.ToLower(strings.TrimSpace(d.SourceDomain))
+	if d.SourceDomain != "" && !validSourceDomain(d.SourceDomain) {
+		return errors.New("enter a company email domain such as example.com")
 	}
 	for _, field := range []struct {
 		value *string
@@ -110,7 +123,7 @@ type page[T any] struct {
 
 const visibleColumns = `j.id, j.company, j.title, j.description, j.requirements, j.deadline,
 	j.contact, j.application_instructions, COALESCE(j.application_form_id,0), COALESCE(j.application_form_version,0),
-	j.published_at, j.post_kind, j.location`
+	j.published_at, j.post_kind, j.location, j.source_domain`
 const adminColumns = visibleColumns + `, j.revision, j.created_at, j.publisher_type, j.publisher_id,
 	j.verified_audience, j.audience_role_ids, j.recipient_count, j.application_revision`
 
@@ -130,7 +143,7 @@ func scanDelivered(row pgx.Row) (deliveredOpportunity, error) {
 func (j *opportunity) destinations() []any {
 	return []any{&j.ID, &j.Company, &j.Title, &j.Description, &j.Requirements,
 		&j.Deadline, &j.Contact, &j.ApplicationInstructions, &j.ApplicationFormID, &j.ApplicationFormVersion,
-		&j.PublishedAt, &j.Kind, &j.Location}
+		&j.PublishedAt, &j.Kind, &j.Location, &j.SourceDomain}
 }
 
 func scanAdmin(row pgx.Row) (adminOpportunity, error) {
@@ -153,10 +166,10 @@ func createDraft(ctx context.Context, tx pgx.Tx, input draft) (adminOpportunity,
 	}
 	return scanAdmin(tx.QueryRow(ctx, `
 		INSERT INTO job_opportunities AS j (company, title, description, requirements, deadline, contact,
-		    application_instructions, application_form_id, application_form_version, post_kind, location)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8::bigint,0), NULLIF($9::integer,0), $10, $11) RETURNING `+adminColumns,
+		    application_instructions, application_form_id, application_form_version, post_kind, location, source_domain)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8::bigint,0), NULLIF($9::integer,0), $10, $11, $12) RETURNING `+adminColumns,
 		input.Company, input.Title, input.Description, input.Requirements, input.Deadline, input.Contact,
-		input.ApplicationInstructions, input.ApplicationFormID, input.ApplicationFormVersion, input.Kind, input.Location))
+		input.ApplicationInstructions, input.ApplicationFormID, input.ApplicationFormVersion, input.Kind, input.Location, input.SourceDomain))
 }
 
 func updateDraft(ctx context.Context, tx pgx.Tx, id int64, revision int, input draft) (adminOpportunity, error) {
@@ -174,10 +187,10 @@ func updateDraft(ctx context.Context, tx pgx.Tx, id int64, revision int, input d
 		UPDATE job_opportunities AS j
 		SET company=$2, title=$3, description=$4, requirements=$5, deadline=$6, contact=$7,
 		    application_instructions=$8, application_form_id=NULLIF($9::bigint,0),
-		    application_form_version=NULLIF($10::integer,0), post_kind=$11, location=$12, revision=revision+1
+		    application_form_version=NULLIF($10::integer,0), post_kind=$11, location=$12, source_domain=$13, revision=revision+1
 		WHERE id=$1 RETURNING `+adminColumns,
 		id, input.Company, input.Title, input.Description, input.Requirements, input.Deadline, input.Contact,
-		input.ApplicationInstructions, input.ApplicationFormID, input.ApplicationFormVersion, input.Kind, input.Location))
+		input.ApplicationInstructions, input.ApplicationFormID, input.ApplicationFormVersion, input.Kind, input.Location, input.SourceDomain))
 }
 
 func lockOpportunity(ctx context.Context, tx pgx.Tx, id int64) (adminOpportunity, error) {

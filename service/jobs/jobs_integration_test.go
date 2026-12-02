@@ -169,6 +169,7 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 	check(request(http.MethodPost, adminPath, "", "{}"), http.StatusUnauthorized)
 	check(request(http.MethodPost, adminPath, "denied-admin", "{}"), http.StatusForbidden)
 	check(request(http.MethodPost, adminPath, "outsider", "{}"), http.StatusForbidden)
+	check(request(http.MethodPost, adminPath, "publisher", `{"sourceDomain":"recruiter@example.com"}`), http.StatusBadRequest)
 	check(request(http.MethodGet, adminPath+"/audience-roles", "publisher", ""), http.StatusOK)
 
 	previewPath := adminPath + "/audience-preview"
@@ -201,8 +202,11 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 		t.Fatalf("combined preview counted %d recipients, want at least 4", got)
 	}
 
-	const details = `{"company":"Example Company","title":"Summer internship","description":"Work with the team.","deadline":"2030-08-01T12:00:00Z","applicationInstructions":"Contact placement office"}`
+	const details = `{"company":"Example Company","sourceDomain":" Example.COM ","title":"Summer internship","description":"Work with the team.","deadline":"2030-08-01T12:00:00Z","applicationInstructions":"Contact placement office"}`
 	job := newJob("{}")
+	if job.SourceDomain != "" {
+		t.Fatal("a draft without a source unexpectedly has a domain")
+	}
 	adminDetail := fmt.Sprintf("%s/%d", adminPath, job.ID)
 	userDetail := fmt.Sprintf("/api/v1/jobs/%d", job.ID)
 	publication := adminDetail + "/publication"
@@ -210,9 +214,13 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 	check(request(http.MethodPut, publication, "denied-admin", combined), http.StatusForbidden)
 	check(request(http.MethodPut, publication, "publisher", `{"revision":1,"audience":{"verifiedUsers":true}}`), http.StatusBadRequest)
 	check(request(http.MethodGet, userDetail, "verified", ""), http.StatusNotFound)
+	check(request(http.MethodGet, userDetail+"/company-icon", "verified", ""), http.StatusNotFound)
+	check(request(http.MethodGet, userDetail+"/company-icon", "", ""), http.StatusUnauthorized)
+	check(request(http.MethodGet, adminPath+"/company-icon?domain=mail.gmail.com", "publisher", ""), http.StatusNotFound)
+	check(request(http.MethodGet, adminPath+"/company-icon?domain=example.com", "denied-admin", ""), http.StatusForbidden)
 	check(request(http.MethodPut, userDetail+"/application", "verified", ""), http.StatusNotFound)
 	updated := readJob(request(http.MethodPut, adminDetail+"/draft", "publisher", `{"revision":1,`+details[1:]), http.StatusOK)
-	if updated.Revision != 2 || updated.Deadline == nil {
+	if updated.Revision != 2 || updated.Deadline == nil || updated.SourceDomain != "example.com" {
 		t.Fatalf("updated draft missing fields: %+v", updated)
 	}
 	check(request(http.MethodPut, publication, "publisher", `{"revision":1,"audience":{"verifiedUsers":true}}`), http.StatusConflict)
@@ -239,6 +247,9 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 		if strings.Contains(result.Body.String(), "audience") || strings.Contains(result.Body.String(), "publishedBy") {
 			t.Fatal("private publication fields leaked to recipient")
 		}
+		if !strings.Contains(result.Body.String(), `"sourceDomain":"example.com"`) {
+			t.Fatal("delivered detail is missing the source domain")
+		}
 		feed := request(http.MethodGet, "/api/v1/jobs", who, "")
 		check(feed, http.StatusOK)
 		if !strings.Contains(feed.Body.String(), "Summer internship") {
@@ -246,10 +257,26 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 		}
 	}
 	check(request(http.MethodGet, userDetail, "outsider", ""), http.StatusNotFound)
+	check(request(http.MethodGet, userDetail+"/company-icon", "outsider", ""), http.StatusNotFound)
 	outsideFeed := request(http.MethodGet, "/api/v1/jobs", "outsider", "")
 	check(outsideFeed, http.StatusOK)
 	if strings.TrimSpace(outsideFeed.Body.String()) != `{"items":[]}` {
 		t.Fatalf("unexpected feed for an excluded account: %s", outsideFeed.Body)
+	}
+	for _, tc := range []struct {
+		query, who string
+		match      bool
+	}{
+		{"%20INTERNSHIP%20", "verified", true},
+		{"EXAMPLE%20COMPANY", "verified", true},
+		{"%25", "verified", false},
+		{"internship", "outsider", false},
+	} {
+		result := request(http.MethodGet, "/api/v1/jobs?q="+tc.query, tc.who, "")
+		check(result, http.StatusOK)
+		if strings.Contains(result.Body.String(), `"sourceDomain":"example.com"`) != tc.match {
+			t.Fatalf("unexpected search results for %s: %s", tc.who, result.Body)
+		}
 	}
 	check(request(http.MethodGet, userDetail, "unverified-role", ""), http.StatusNotFound)
 	unverifiedFeed := request(http.MethodGet, "/api/v1/jobs", "unverified-role", "")
@@ -266,6 +293,7 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 	// A delivered post is hidden if the recipient loses placement verification.
 	exec("UPDATE app_user SET verified=false WHERE id=$1", roleOnly)
 	check(request(http.MethodGet, userDetail, "role-only", ""), http.StatusNotFound)
+	check(request(http.MethodGet, userDetail+"/company-icon", "role-only", ""), http.StatusNotFound)
 	lostVerificationFeed := request(http.MethodGet, "/api/v1/jobs", "role-only", "")
 	check(lostVerificationFeed, http.StatusOK)
 	if strings.TrimSpace(lostVerificationFeed.Body.String()) != `{"items":[]}` {
@@ -305,8 +333,8 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 	plainTarget := `{"audience":{"verifiedUsers":true},"revision":`
 	check(request(http.MethodPut, plainPath+"/publication", "publisher", plainTarget+`1}`), http.StatusBadRequest)
 	plain = readJob(request(http.MethodPut, plainPath+"/draft", "publisher",
-		`{"revision":1,"kind":"post","description":"Campus briefing 🎓","location":"Room 104"}`), http.StatusOK)
-	if plain.Kind != "post" || plain.Location != "Room 104" || plain.Company != "" || plain.Title != "" {
+		`{"revision":1,"kind":"post","description":"Campus briefing 🎓","location":"Room 104","sourceDomain":"example.com"}`), http.StatusOK)
+	if plain.Kind != "post" || plain.Location != "Room 104" || plain.Company != "" || plain.Title != "" || plain.SourceDomain != "" {
 		t.Fatalf("unexpected plain draft: %+v", plain)
 	}
 	check(request(http.MethodPut, plainPath+"/publication", "publisher", plainTarget+`2}`), http.StatusOK)
