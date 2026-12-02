@@ -17,6 +17,7 @@ import (
 	"github.com/SufyaanKhateeb/college-placement-app-api/config"
 	"github.com/SufyaanKhateeb/college-placement-app-api/service/access"
 	"github.com/SufyaanKhateeb/college-placement-app-api/service/auth"
+	"github.com/SufyaanKhateeb/college-placement-app-api/service/studentsync"
 	"github.com/SufyaanKhateeb/college-placement-app-api/service/user"
 	"github.com/SufyaanKhateeb/college-placement-app-api/types"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -109,7 +110,7 @@ func TestAdminInvitationAndPromotionPostgres(t *testing.T) {
 
 	type capturedMail struct{ email, link string }
 	var mail []capturedMail
-	handler := newHandler(db, origin, nil, func(_ context.Context, email, link string) error {
+	handler := newHandler(db, origin, studentsync.Settings{}, nil, func(_ context.Context, email, link string) error {
 		mail = append(mail, capturedMail{email, link})
 		if email == address("delivery-failure") {
 			return errors.New("fixture delivery failure")

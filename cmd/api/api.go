@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -13,13 +14,14 @@ import (
 	"github.com/SufyaanKhateeb/college-placement-app-api/service/forms"
 	"github.com/SufyaanKhateeb/college-placement-app-api/service/jobs"
 	"github.com/SufyaanKhateeb/college-placement-app-api/service/notifications"
+	"github.com/SufyaanKhateeb/college-placement-app-api/service/studentsync"
 	"github.com/SufyaanKhateeb/college-placement-app-api/service/user"
 	"github.com/SufyaanKhateeb/college-placement-app-api/utils"
 	"github.com/go-chi/cors"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func newHandler(db *pgxpool.Pool, frontendOrigin string, google *auth.GoogleSignIn, mailer access.InvitationMailer, emailCodeMailer func(context.Context, string, string) error) http.Handler {
+func newHandler(db *pgxpool.Pool, frontendOrigin string, syncSettings studentsync.Settings, google *auth.GoogleSignIn, mailer access.InvitationMailer, emailCodeMailer func(context.Context, string, string) error) http.Handler {
 	mux := http.NewServeMux()
 	google.RegisterRoutes(mux)
 	forms.RegisterRoutes(mux, db, &auth.AuthService{}, frontendOrigin)
@@ -28,6 +30,7 @@ func newHandler(db *pgxpool.Pool, frontendOrigin string, google *auth.GoogleSign
 	authService := &auth.AuthService{}
 	jobs.RegisterRoutes(mux, db, authService, frontendOrigin)
 	notifications.RegisterRoutes(mux, db, authService, frontendOrigin)
+	syncSettings.RegisterRoutes(mux, db, authService, frontendOrigin)
 	accessStore := access.Store{DB: db}
 	users := user.NewHandler(userService, authService)
 	users.Store = userStore
@@ -91,7 +94,11 @@ func configuredHandler(ctx context.Context, db *pgxpool.Pool, frontendOrigin str
 	if err != nil {
 		return nil, err
 	}
-	return newHandler(db, frontendOrigin, google, mailer, emailCodeMailer), nil
+	syncSettings, err := studentsync.ReadSettings(os.Getenv("STUDENT_SYNC_SOURCES"), os.Getenv("STUDENT_SYNC_SCHEDULER_TOKEN"))
+	if err != nil {
+		return nil, err
+	}
+	return newHandler(db, frontendOrigin, syncSettings, google, mailer, emailCodeMailer), nil
 }
 
 func RunLocal(ctx context.Context, addr string, db *pgxpool.Pool, frontendOrigin string) error {

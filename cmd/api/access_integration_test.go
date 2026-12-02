@@ -15,6 +15,7 @@ import (
 
 	"github.com/SufyaanKhateeb/college-placement-app-api/config"
 	"github.com/SufyaanKhateeb/college-placement-app-api/service/auth"
+	"github.com/SufyaanKhateeb/college-placement-app-api/service/studentsync"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -92,7 +93,7 @@ func TestRoleManagementPostgres(t *testing.T) {
 	}
 
 	const origin = "http://localhost:5173"
-	handler := newHandler(pool, origin, nil, nil, nil)
+	handler := newHandler(pool, origin, studentsync.Settings{}, nil, nil, nil)
 	request := func(method, path, body string, cookie *http.Cookie, status int) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(method, "/api/v1"+path, strings.NewReader(body)).WithContext(ctx)

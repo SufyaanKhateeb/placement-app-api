@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "records": [
+    {
+      "studentId": "EXAMPLE-001",
+      "email": "student.one@example.invalid",
+      "cgpa": { "value": 8.25, "scale": 10 },
+      "activeBacklogCount": 0
+    },
+    {
+      "studentId": "EXAMPLE-002",
+      "email": "student.two@example.invalid",
+      "cgpa": null,
+      "activeBacklogCount": 2
+    },
+    {
+      "studentId": "EXAMPLE-003",
+      "email": "student.three@example.invalid",
+      "cgpa": { "value": 3.5, "scale": 4 },
+      "activeBacklogCount": null
+    }
+  ]
+}

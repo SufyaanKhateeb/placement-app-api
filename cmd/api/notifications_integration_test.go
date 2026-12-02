@@ -15,6 +15,7 @@ import (
 	"github.com/SufyaanKhateeb/college-placement-app-api/config"
 	"github.com/SufyaanKhateeb/college-placement-app-api/service/auth"
 	"github.com/SufyaanKhateeb/college-placement-app-api/service/forms"
+	"github.com/SufyaanKhateeb/college-placement-app-api/service/studentsync"
 	"github.com/SufyaanKhateeb/college-placement-app-api/types"
 )
 
@@ -82,7 +83,7 @@ func TestNotificationInboxPostgres(t *testing.T) {
 	exec("INSERT INTO access_assignments VALUES ('user',$1,$3), ('user',$2,$3)", owner, delivered, audienceRole)
 
 	const origin = "http://localhost:3000"
-	handler := newHandler(pool, origin, nil, nil, nil)
+	handler := newHandler(pool, origin, studentsync.Settings{}, nil, nil, nil)
 	request := func(session, method, route string, body any, want int) []byte {
 		t.Helper()
 		var payload []byte
