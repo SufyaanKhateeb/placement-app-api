@@ -63,6 +63,18 @@ Create job application forms through the existing admin form builder with `POST 
 
 Assign Publish Jobs through Roles and access, then sign in as an admin. Publication takes a snapshot of matching placement-verified users. An account qualifies through its placement verification flag or a form approval record. Direct user roles and active, approval-safe form grants narrow a role-only audience. Selecting all verified users includes anyone who qualifies, even when roles are also selected. The transaction records the publication, its audit event, and one in-app delivery per recipient. Eligibility is checked again when reading the feed or an individual post.
 
+### In-app notifications
+
+| Operation | Behavior |
+| --- | --- |
+| `GET /notifications?before=…` | Returns `{items,nextBefore?}` for the signed-in account, newest first. Each item has `id`, `kind`, `title`, `href`, `occurredAt`, and nullable `readAt`. Pass `nextBefore` as the next page's cursor. |
+| `GET /notifications/unread` | Returns `{count}` for currently visible unread items across all pages. |
+| `PATCH /notifications/{id}/read` | Marks a currently visible notification read and returns `204`. A repeat preserves the original read time. Missing or inaccessible notifications return `404`. |
+
+Job publications notify students who receive the job. New or changed application questions notify eligible prior applicants who still need to update their answers. The inbox shows the latest pending update while the job is open. Form submissions and resubmissions notify accounts with Review Submissions. Approval and change requests notify the student who owns the submission and can access its form.
+
+Events are recorded with the source action. Visibility and unread counts follow current access to the destination. Existing records receive notifications from new actions after the migration.
+
 ## Errors and migration
 
 API errors include a stable `code`, a human-readable `error`, and `errors` when field-level messages are available.

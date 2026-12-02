@@ -26,7 +26,7 @@ func TestSuperAdminBootstrapPostgres(t *testing.T) {
 			name = "upgrade with existing roles"
 		}
 		t.Run(name, func(t *testing.T) {
-			ctx, pool, migration := superAdminTestDatabase(t)
+			ctx, pool, migration := isolatedTestDatabase(t)
 			exec := func(query string, args ...any) {
 				t.Helper()
 				if _, err := pool.Exec(ctx, query, args...); err != nil {
@@ -123,7 +123,7 @@ func TestSuperAdminBootstrapPostgres(t *testing.T) {
 	}
 }
 
-func superAdminTestDatabase(t *testing.T) (context.Context, *pgxpool.Pool, *migrate.Migrate) {
+func isolatedTestDatabase(t *testing.T) (context.Context, *pgxpool.Pool, *migrate.Migrate) {
 	t.Helper()
 	source := os.Getenv("PLACEMENT_TEST_DATABASE_URL")
 	if source == "" {
@@ -136,7 +136,7 @@ func superAdminTestDatabase(t *testing.T) (context.Context, *pgxpool.Pool, *migr
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { control.Close(context.Background()) })
-	name := fmt.Sprintf("placement_super_admin_%d", time.Now().UnixNano())
+	name := fmt.Sprintf("placement_test_%d", time.Now().UnixNano())
 	identifier := pgx.Identifier{name}.Sanitize()
 	if _, err := control.Exec(ctx, "CREATE DATABASE "+identifier); err != nil {
 		t.Fatal(err)

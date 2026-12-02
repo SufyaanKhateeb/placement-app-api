@@ -120,6 +120,7 @@ func (h handler) getVersion(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h handler) getPublished(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	id, ok := readID(w, r)
 	if !ok {
 		return

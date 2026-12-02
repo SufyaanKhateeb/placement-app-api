@@ -42,6 +42,7 @@ type AnswerErrors map[string]string
 func (AnswerErrors) Error() string { return "correct the highlighted answers" }
 
 func (h handler) getMySubmission(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	id, ok := readID(w, r)
 	if !ok {
 		return
@@ -167,6 +168,9 @@ func (s store) submit(ctx context.Context, id int64, user int, input submissionI
 	if err != nil {
 		return submission{}, replaceNoRows(err, errAlreadySubmitted)
 	}
+	if err := notifyReviewers(ctx, tx, result, "form_submitted"); err != nil {
+		return submission{}, err
+	}
 	return result, tx.Commit(ctx)
 }
 
@@ -194,6 +198,9 @@ func (s store) resubmit(ctx context.Context, id int64, user int, input submissio
         WHERE id = $1 RETURNING status, revision, submitted_at
     `, result.ID, result.Values).Scan(&result.Status, &result.Revision, &result.SubmittedAt)
 	if err != nil {
+		return submission{}, err
+	}
+	if err := notifyReviewers(ctx, tx, result, "form_resubmitted"); err != nil {
 		return submission{}, err
 	}
 	return result, tx.Commit(ctx)

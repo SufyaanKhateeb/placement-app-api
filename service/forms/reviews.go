@@ -74,6 +74,7 @@ func (h handler) listReviews(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h handler) getReview(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	id, ok := readID(w, r)
 	if !ok {
 		return
@@ -147,6 +148,9 @@ func (h handler) reviewSubmission(w http.ResponseWriter, r *http.Request) {
 			actor, _ := middlewares.Session(r.Context())
 			err = access.Audit(r.Context(), tx, actor, "approval.granted", map[string]any{"submissionId": id, "roleId": *roleID})
 		}
+	}
+	if err == nil {
+		err = notifySubmitter(r.Context(), tx, id, result.Revision, input.Decision)
 	}
 	if err == nil {
 		err = tx.Commit(r.Context())
