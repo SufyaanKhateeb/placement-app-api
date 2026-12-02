@@ -6,11 +6,13 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/SufyaanKhateeb/college-placement-app-api/service/studentsync"
 )
 
 func TestHTTPRouting(t *testing.T) {
 	const origin = "http://localhost:5173"
-	handler := newHandler(nil, origin, nil, nil, nil)
+	handler := newHandler(nil, origin, studentsync.Settings{}, nil, nil, nil)
 
 	t.Run("session APIs return JSON when signed out", func(t *testing.T) {
 		for _, route := range []struct{ method, path string }{

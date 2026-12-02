@@ -16,6 +16,7 @@ import (
 
 	"github.com/SufyaanKhateeb/college-placement-app-api/config"
 	"github.com/SufyaanKhateeb/college-placement-app-api/service/auth"
+	"github.com/SufyaanKhateeb/college-placement-app-api/service/studentsync"
 	"github.com/SufyaanKhateeb/college-placement-app-api/service/user"
 	"github.com/SufyaanKhateeb/college-placement-app-api/types"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -66,7 +67,7 @@ func TestPasswordEmailVerificationAndGoogleLinkPostgres(t *testing.T) {
 	}
 	var mail = map[string]string{}
 	var deliveries int
-	handler := newHandler(db, origin, nil, nil, func(_ context.Context, email, code string) error {
+	handler := newHandler(db, origin, studentsync.Settings{}, nil, nil, func(_ context.Context, email, code string) error {
 		deliveries++
 		mail[email] = code
 		return nil

@@ -11,6 +11,7 @@ import (
 
 	"github.com/SufyaanKhateeb/college-placement-app-api/config"
 	"github.com/SufyaanKhateeb/college-placement-app-api/service/auth"
+	"github.com/SufyaanKhateeb/college-placement-app-api/service/studentsync"
 	"github.com/SufyaanKhateeb/college-placement-app-api/types"
 )
 
@@ -38,7 +39,7 @@ func TestRegularSessionCannotUseAdminRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := newHandler(nil, origin, google, nil, nil)
+	handler := newHandler(nil, origin, studentsync.Settings{}, google, nil, nil)
 	for _, tc := range []struct {
 		name, method, path, cookieName, token string
 		status                                int
