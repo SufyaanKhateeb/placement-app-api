@@ -49,16 +49,25 @@ func (s Store) Resolve(ctx context.Context, account types.TokenInput) ([]string,
 func resolvePermissions(ctx context.Context, db rowReader, account types.TokenInput) ([]string, error) {
 	var permissions []string
 	err := db.QueryRow(ctx, `
-		SELECT ARRAY(
+		SELECT ARRAY(`+AccountPermissionsSQL("$3")+` ORDER BY 1)
+		FROM access_accounts a WHERE a.account_type = $1 AND a.account_id = $2
+		  AND (NOT $3 OR EXISTS (SELECT 1 FROM admin_memberships WHERE user_id = a.user_id))
+	`, account.Type, account.Id, account.Type == types.RoleUser && account.AdminMode).Scan(&permissions)
+	return permissions, err
+}
+
+// AccountPermissionsSQL uses the outer access_accounts alias a.
+func AccountPermissionsSQL(adminMode string) string {
+	return `
 			SELECT rp.permission_key
 			FROM (
 				SELECT role_id FROM access_assignments
 				WHERE account_type = a.account_type AND account_id = a.account_id
 				UNION ALL
 				SELECT role_id FROM admin_membership_roles
-				WHERE $3 AND a.account_type = 'user' AND user_id = a.account_id
+				WHERE ` + adminMode + ` AND a.account_type = 'user' AND user_id = a.account_id
 				UNION ALL
-				SELECT role_id FROM (`+UserApprovalRoleGrantsSQL+`) approval
+				SELECT role_id FROM (` + UserApprovalRoleGrantsSQL + `) approval
 				WHERE a.account_type = 'user' AND approval.user_id = a.account_id
 			) granted
 			JOIN access_role_permissions rp ON rp.role_id = granted.role_id
@@ -66,11 +75,18 @@ func resolvePermissions(ctx context.Context, db rowReader, account types.TokenIn
 			SELECT p.key FROM access_permissions p
 			WHERE a.account_type = 'admin'
 			  AND EXISTS (SELECT 1 FROM access_bootstrap WHERE admin_id = a.account_id)
-			ORDER BY 1
-		) FROM access_accounts a WHERE a.account_type = $1 AND a.account_id = $2
-		  AND (NOT $3 OR EXISTS (SELECT 1 FROM admin_memberships WHERE user_id = a.user_id))
-	`, account.Type, account.Id, account.Type == types.RoleUser && account.AdminMode).Scan(&permissions)
-	return permissions, err
+	`
+}
+
+// PermissionRecipientsSQL selects accounts that can exercise the requested permission
+// in their regular session or, for members of the admin workspace, in admin mode.
+func PermissionRecipientsSQL(permission string) string {
+	return `
+		SELECT a.account_type, a.account_id
+		FROM access_accounts a
+		LEFT JOIN admin_memberships membership ON membership.user_id = a.user_id
+		WHERE ` + permission + ` IN (` + AccountPermissionsSQL("(membership.user_id IS NOT NULL)") + `)
+	`
 }
 
 type rowReader interface {

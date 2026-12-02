@@ -224,11 +224,19 @@ func publish(ctx context.Context, tx pgx.Tx, id int64, revision int, target audi
 	}
 
 	// Snapshot the same deduplicated audience used by the estimate.
-	deliveries, err := tx.Exec(ctx, `
-		INSERT INTO job_deliveries (user_id, job_id)
-		SELECT recipients.user_id, $3 FROM (`+recipientIDsSQL+`) recipients
-		ON CONFLICT (user_id, job_id) DO NOTHING
-	`, target.VerifiedUsers, target.RoleIDs, id)
+	var deliveries int64
+	err = tx.QueryRow(ctx, `
+		WITH delivered AS (
+			INSERT INTO job_deliveries (user_id, job_id)
+			SELECT recipients.user_id, $3 FROM (`+recipientIDsSQL+`) recipients
+			ON CONFLICT (user_id, job_id) DO NOTHING RETURNING user_id, job_id
+		), notified AS (
+			INSERT INTO notifications (recipient_type, recipient_id, kind, target_id, revision)
+			SELECT 'user', user_id, 'job_delivered', job_id, 1 FROM delivered WHERE $4
+			ON CONFLICT DO NOTHING
+		)
+		SELECT count(*) FROM delivered
+	`, target.VerifiedUsers, target.RoleIDs, id, current.Kind == "job").Scan(&deliveries)
 	if err != nil {
 		return current, err
 	}
@@ -237,7 +245,7 @@ func publish(ctx context.Context, tx pgx.Tx, id int64, revision int, target audi
 		SET published_at=clock_timestamp(), publisher_type=$2, publisher_id=$3,
 		    verified_audience=$4, audience_role_ids=$5, recipient_count=$6
 		WHERE id=$1 RETURNING `+adminColumns,
-		id, publisher.Type, publisher.Id, target.VerifiedUsers, target.RoleIDs, deliveries.RowsAffected()))
+		id, publisher.Type, publisher.Id, target.VerifiedUsers, target.RoleIDs, deliveries))
 	if err != nil {
 		return current, err
 	}

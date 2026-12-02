@@ -17,7 +17,8 @@ const deliveredJoins = ` FROM job_deliveries d
 	JOIN job_opportunities j ON j.id=d.job_id
 	JOIN app_user u ON u.id=d.user_id
 	LEFT JOIN job_applications a ON a.user_id=d.user_id AND a.job_id=d.job_id`
-const deliveredScope = ` WHERE d.user_id=$1 AND j.published_at IS NOT NULL AND ` + placementVerifiedSQL
+const deliveredEligibilitySQL = `j.published_at IS NOT NULL AND ` + placementVerifiedSQL
+const deliveredScope = ` WHERE d.user_id=$1 AND ` + deliveredEligibilitySQL
 const deliveredJobs = deliveredJoins + deliveredScope
 
 const publishedOpportunitySQL = `j.published_at IS NOT NULL AND j.post_kind='job'`
@@ -27,11 +28,13 @@ const applicationFormJoins = `
 	LEFT JOIN form_versions saved_form ON (saved_form.form_id,saved_form.version)=(a.form_id,a.form_version)`
 
 // Compare questions independently of their order and the form title or description.
-const applicationUpdatePendingSQL = `(` + acceptsApplicationsSQL + ` AND a.id IS NOT NULL AND current_form.form_id IS NOT NULL
-	AND (saved_form.form_id IS NULL OR NOT (
+const applicationQuestionsMatchSQL = `(
 		(current_form.definition->'fields') @> (saved_form.definition->'fields') AND
 		(current_form.definition->'fields') <@ (saved_form.definition->'fields')
-	)))`
+	)`
+
+const applicationUpdatePendingSQL = `(` + acceptsApplicationsSQL + ` AND a.id IS NOT NULL AND current_form.form_id IS NOT NULL
+	AND (saved_form.form_id IS NULL OR NOT ` + applicationQuestionsMatchSQL + `))`
 
 const selectDelivered = `SELECT ` + visibleColumns + `, (` + acceptsApplicationsSQL + `),
 	a.applied_at, COALESCE(a.form_self_reported, false)` + deliveredJobs

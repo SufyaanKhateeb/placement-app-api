@@ -298,6 +298,7 @@ func (h handler) feed(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h handler) delivered(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	id, ok := readPositive(w, r.PathValue("id"), "job ID")
 	if !ok {
 		return

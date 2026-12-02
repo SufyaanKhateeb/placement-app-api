@@ -92,6 +92,11 @@ func (h handler) updateApplicationDetails(w http.ResponseWriter, r *http.Request
 		if err != nil {
 			return err
 		}
+		if current.ApplicationFormID != result.ApplicationFormID || current.ApplicationFormVersion != result.ApplicationFormVersion {
+			if err := notifyApplicationUpdates(ctx, tx, current, result); err != nil {
+				return err
+			}
+		}
 		return access.Audit(ctx, tx, session, "job.application_details.updated", map[string]any{"jobId": id})
 	})
 	respond(w, http.StatusOK, result, err)
