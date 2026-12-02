@@ -47,6 +47,7 @@ func RegisterRoutes(mux *http.ServeMux, db *pgxpool.Pool, auth types.AuthService
 	mux.Handle("PUT "+adminPath+"/{id}/publication", admin(h.write(h.publish)))
 	mux.Handle("PUT "+adminPath+"/{id}/application-details", admin(h.write(h.updateApplicationDetails)))
 	mux.Handle("GET /api/v1/jobs", user(h.feed))
+	mux.Handle("GET /api/v1/jobs/application-updates", user(h.pendingApplicationUpdates))
 	mux.Handle("GET /api/v1/jobs/{id}", user(h.delivered))
 	mux.Handle("GET /api/v1/jobs/{id}/application", user(h.getApplication))
 	mux.Handle("PUT /api/v1/jobs/{id}/application", user(h.write(h.apply)))
@@ -113,6 +114,8 @@ func respond(w http.ResponseWriter, status int, value any, err error) {
 		utils.WriteAPIError(w, http.StatusConflict, "applications_closed", err, nil)
 	case errors.Is(err, errApplicationFormChanged):
 		utils.WriteAPIError(w, http.StatusConflict, "version_changed", err, nil)
+	case errors.Is(err, errNoApplicationUpdate):
+		utils.WriteAPIError(w, http.StatusConflict, "no_application_update", err, nil)
 	case errors.As(err, &invalid):
 		utils.WriteAPIError(w, http.StatusUnprocessableEntity, "invalid_answers", invalid, invalid)
 	case errors.Is(err, errInvalidAudience), errors.Is(err, errIncompleteDraft), errors.Is(err, errInvalidApplicationForm):

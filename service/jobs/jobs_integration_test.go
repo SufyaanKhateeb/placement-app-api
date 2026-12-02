@@ -416,7 +416,7 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 		t.Fatalf("invalid last applicant page: %+v", pageTwo)
 	}
 
-	const formDefinition = `{"title":"Company questions","description":"","fields":[{"id":"question","label":"Why this role?","type":"text","required":true}]}`
+	const formDefinition = `{"title":"Company questions","description":"","fields":[{"id":"question","label":"Why this role?","type":"text","required":true},{"id":"portfolio","label":"Portfolio","type":"text","required":false}]}`
 	readForm := func(response *httptest.ResponseRecorder, status int) forms.Form {
 		t.Helper()
 		check(response, status)
@@ -485,7 +485,8 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 
 	editForm := readForm(request(http.MethodPost, builderPath+"/drafts", "publisher",
 		fmt.Sprintf(`{"revision":%d}`, form.Revision)), http.StatusCreated)
-	saveForm(editForm.Revision, strings.Replace(formDefinition, "Why this role?", "Why this company?", 1))
+	changedDefinition := strings.Replace(formDefinition, "Why this role?", "Why this company?", 1)
+	form = saveForm(editForm.Revision, changedDefinition)
 	detail := request(http.MethodGet, applicationPath, "verified", "")
 	check(detail, http.StatusOK)
 	if !strings.Contains(detail.Body.String(), "Why this role?") || strings.Contains(detail.Body.String(), "appliedAt") {
@@ -538,4 +539,147 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 	expiredApplication := fmt.Sprintf("/api/v1/jobs/%d/application", expired.ID)
 	check(request(http.MethodGet, expiredApplication, "verified", ""), http.StatusConflict)
 	check(request(http.MethodPut, expiredApplication, "verified", submit), http.StatusConflict)
+
+	const updatesPath = "/api/v1/jobs/application-updates"
+	check(request(http.MethodGet, updatesPath, "", ""), http.StatusUnauthorized)
+	checkPending := func(who string, want bool) {
+		t.Helper()
+		response := request(http.MethodGet, updatesPath, who, "")
+		check(response, http.StatusOK)
+		var pending page[pendingApplicationUpdate]
+		if err := json.Unmarshal(response.Body.Bytes(), &pending); err != nil {
+			t.Fatal(err)
+		}
+		if pending.Items == nil || (len(pending.Items) == 1) != want || len(pending.Items) > 1 ||
+			(want && pending.Items[0].ID != job.ID) {
+			t.Fatalf("unexpected pending updates for %s: %s", who, response.Body)
+		}
+	}
+	readView := func(path, who string) applicationView {
+		t.Helper()
+		response := request(http.MethodGet, path, who, "")
+		check(response, http.StatusOK)
+		var view applicationView
+		if err := json.Unmarshal(response.Body.Bytes(), &view); err != nil {
+			t.Fatal(err)
+		}
+		return view
+	}
+	attach := func(version int) {
+		t.Helper()
+		cleared = readJob(request(http.MethodPut, editPath, "publisher", fmt.Sprintf(
+			`{"revision":%d,"applicationFormId":%d,"applicationFormVersion":%d}`, cleared.ApplicationRevision, form.ID, version)), http.StatusOK)
+	}
+	sendUpdate := func(who string, version int, values string) *httptest.ResponseRecorder {
+		return request(http.MethodPut, applicationPath, who, fmt.Sprintf(
+			`{"update":true,"formId":%d,"version":%d,"values":%s}`, form.ID, version, values))
+	}
+
+	checkPending("approval", false)
+	cleared = readJob(request(http.MethodPut, editPath, "publisher",
+		fmt.Sprintf(`{"revision":%d,"applicationInstructions":"Notes only"}`, cleared.ApplicationRevision)), http.StatusOK)
+	checkPending("approval", false)
+	attach(1)
+
+	// Put the affected job beyond the feed's first page without giving it new applications.
+	rows, err := pool.Query(ctx, `WITH posts AS (
+		INSERT INTO job_opportunities (
+			company, title, description, requirements, contact, application_instructions,
+			post_kind, published_at, publisher_type, publisher_id, verified_audience, recipient_count
+		)
+		SELECT '', '', 'Newer post', '', '', '', 'post', now(), publisher_type, publisher_id, true, 1
+		FROM job_opportunities CROSS JOIN generate_series(1, $3::integer) WHERE id=$2
+		RETURNING id
+	)
+	INSERT INTO job_deliveries (user_id, job_id) SELECT $1, id FROM posts RETURNING job_id`, approval, job.ID, pageSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		jobs = append(jobs, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	feed := request(http.MethodGet, "/api/v1/jobs", "approval", "")
+	check(feed, http.StatusOK)
+	var firstPage page[deliveredOpportunity]
+	if err := json.Unmarshal(feed.Body.Bytes(), &firstPage); err != nil || len(firstPage.Items) != pageSize ||
+		firstPage.Items[pageSize-1].ID <= job.ID || firstPage.NextBefore == 0 {
+		t.Fatalf("updated job should be older than the first feed page: %v", err)
+	}
+	checkPending("approval", true)
+	checkPending("verified", false)
+	checkPending("overlap", false)
+	check(sendUpdate("overlap", 1, `{"question":"No prior application"}`), http.StatusNotFound)
+	view := readView(applicationPath, "approval")
+	if !view.UpdatePending || view.Form == nil || view.Form.Version != 1 || len(view.Values) != 0 ||
+		view.AppliedAt == nil || !view.AppliedAt.Equal(appliedAt) {
+		t.Fatalf("the first form should open on the original one-click receipt: %+v", view)
+	}
+	check(sendUpdate("approval", 1, `{}`), http.StatusUnprocessableEntity)
+	checkPending("approval", true)
+	firstUpdate := sendUpdate("approval", 1, `{"question":"Original response","portfolio":"https://example.invalid"}`)
+	check(firstUpdate, http.StatusOK)
+	checkPending("approval", false)
+	approvalAnswersPath := fmt.Sprintf("%s/%d/answers", applicantsPath, single.Items[0].ID)
+	if saved := readView(approvalAnswersPath, "applicant-viewer"); saved.AppliedAt == nil || !saved.AppliedAt.Equal(appliedAt) ||
+		string(saved.Values["question"]) != `"Original response"` {
+		t.Fatalf("first update should use the original application: %+v", saved)
+	}
+
+	attach(2)
+	checkPending("approval", true)
+	view = readView(applicationPath, "approval")
+	if !view.UpdatePending || view.Form == nil || view.Form.Version != 2 ||
+		len(view.Values) != 1 || string(view.Values["portfolio"]) != `"https://example.invalid"` {
+		t.Fatalf("only the unchanged answer should carry forward: %+v", view)
+	}
+	check(sendUpdate("approval", 1, `{"question":"Stale form"}`), http.StatusConflict)
+	check(sendUpdate("approval", 2, `{"portfolio":"https://example.invalid"}`), http.StatusUnprocessableEntity)
+	exec("DELETE FROM form_verifications WHERE submission_id=$1", submissionID)
+	checkPending("approval", false)
+	check(request(http.MethodGet, applicationPath, "approval", ""), http.StatusNotFound)
+	check(sendUpdate("approval", 2, `{"question":"Access lost"}`), http.StatusNotFound)
+	exec("INSERT INTO form_verifications (submission_id, access_role_id) VALUES ($1,$2)", submissionID, firstRole)
+
+	// Concurrent submissions for the same revision return the same receipt and only one answer wins.
+	bodies := []string{`{"question":"Updated A"}`, `{"question":"Updated B"}`}
+	for _, body := range bodies {
+		go func() { results <- sendUpdate("approval", 2, body) }()
+	}
+	for range bodies {
+		if response := <-results; response.Code != http.StatusOK || response.Body.String() != firstUpdate.Body.String() {
+			t.Fatalf("concurrent update should return the original receipt: %d %s", response.Code, response.Body)
+		}
+	}
+	checkPending("approval", false)
+	saved := readView(approvalAnswersPath, "applicant-viewer")
+	if saved.Form == nil || saved.Form.Version != 2 ||
+		(string(saved.Values["question"]) != `"Updated A"` && string(saved.Values["question"]) != `"Updated B"`) {
+		t.Fatalf("coordinator should see the current saved answers: %+v", saved)
+	}
+	check(sendUpdate("approval", 2, `{"question":"Retry cannot overwrite"}`), http.StatusOK)
+	if retried := readView(approvalAnswersPath, "applicant-viewer"); string(retried.Values["question"]) != string(saved.Values["question"]) {
+		t.Fatal("retry overwrote the winning answer")
+	}
+
+	editForm = readForm(request(http.MethodPost, builderPath+"/drafts", "publisher",
+		fmt.Sprintf(`{"revision":%d}`, form.Revision)), http.StatusCreated)
+	saveForm(editForm.Revision, strings.Replace(changedDefinition, "Company questions", "Renamed form", 1))
+	attach(3)
+	checkPending("approval", false)
+	checkPending("verified", true)
+
+	exec("UPDATE job_opportunities SET deadline=now() WHERE id=$1", job.ID)
+	checkPending("verified", false)
+	check(sendUpdate("verified", 3, `{"question":"Too late"}`), http.StatusConflict)
+	if closedView := readView(applicationPath, "verified"); closedView.UpdatePending || closedView.Form == nil || closedView.Form.Version != 1 {
+		t.Fatalf("the deadline should leave the existing receipt and saved version readable: %+v", closedView)
+	}
 }
