@@ -12,8 +12,24 @@ The response is an object with `"version": 1` and a non-null `records` array. An
 | `email` | Placement App account email. Required on the first match. Trimmed and compared case-insensitively against current account addresses. Use `null` or omit it to reuse an established source link. |
 | `cgpa` | Object with numeric `value` and `scale`. The scale is the maximum grade, greater than zero. The value must be between zero and the scale, inclusive. Use `null` or omit the whole object when unknown. |
 | `activeBacklogCount` | Integer from zero through 2,147,483,647. Zero means clear and any positive number means active. Use `null` or omit it when unknown. |
+| `department` | Optional department name, up to 128 UTF-8 bytes. The Engineering starter checks for an exact case-insensitive match with Engineering. |
+| `currentYear`, `graduationYear` | Optional four-digit calendar years. Supply the current academic calendar year on each sync. |
+| `yearOfStudy`, `programYears` | Optional one-based year in the program and program length in years (1–100). |
+| `custom` | Optional object containing up to 50 publisher-filterable attributes. Use ASCII letters, digits and underscores in keys, starting with a letter (64 characters maximum). Values may be text (256 UTF-8 bytes maximum), numbers, booleans or null. |
 
 See the [version 1 fixture](../examples/student-sync/students-v1.json) and [sample HTTP adapter](../examples/student-sync/main.go). Run the sample with `go run ./examples/student-sync`. Its synthetic records can be matched by creating local app accounts with the corresponding verified fixture addresses.
+
+## Saved audiences
+
+Admins with `jobs.publish` can browse user names, emails and placement verification, and filter by profile and student attributes. Only provide `custom` values authorized for those admins. For example, a connector can send the following record.
+
+```json
+{"studentId":"S1","email":"student@example.org","department":"Engineering","yearOfStudy":4,"programYears":4,"custom":{"campus":"North","honours":true}}
+```
+
+The final-year condition compares calendar years when both exist, otherwise it compares year of study with program length. With neither pair it is missing. Omitted fields, nulls, blank text and zero year values count as missing. Custom keys remain available after values clear. Changing a key's type creates a separate filter field, so an existing filter never silently changes type.
+
+A whole rule must match one record. Include a source condition for source-specific grading scales or datasets. Users without records can still match profile or missing-value conditions. Preview counts distinct users before placement verification. Publication unions selected audiences and roles, requires placement verification and records the evaluated filters and deliveries. Job application eligibility remains independent.
 
 ## Matching and updates
 

@@ -45,6 +45,9 @@ func RegisterRoutes(mux *http.ServeMux, db *pgxpool.Pool, auth types.AuthService
 	mux.Handle("GET "+adminPath+"/{id}/applicants/{applicantId}/answers", applicantViewer(h.applicantAnswers))
 	mux.Handle("GET "+adminPath+"/application-forms", admin(h.applicationForms))
 	mux.Handle("GET "+adminPath+"/application-forms/{formId}/{version}", admin(h.previewApplicationForm))
+	mux.Handle("GET "+adminPath+"/audiences", admin(h.audiences))
+	mux.Handle("POST "+adminPath+"/audiences", admin(h.write(h.saveAudience)))
+	mux.Handle("POST "+adminPath+"/audiences/preview", admin(h.write(h.matches)))
 	mux.Handle("GET "+adminPath+"/audience-roles", admin(h.audienceRoles))
 	mux.Handle("GET "+adminPath+"/company-icon", admin(h.previewCompanyIcon))
 	mux.Handle("POST "+adminPath+"/audience-preview", admin(h.write(h.audiencePreview)))
@@ -248,6 +251,11 @@ func (h handler) adminList(w http.ResponseWriter, r *http.Request) {
 	var result page[adminOpportunity]
 	if err == nil {
 		result.Items, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (adminOpportunity, error) { return scanAdmin(row) })
+		if !canPublish {
+			for i := range result.Items {
+				result.Items[i].Snapshot = nil
+			}
+		}
 		if len(result.Items) > pageSize {
 			result.Items = result.Items[:pageSize]
 			result.NextBefore = result.Items[pageSize-1].ID
@@ -277,11 +285,16 @@ func (h handler) audiencePreview(w http.ResponseWriter, r *http.Request) {
 	var result struct {
 		RecipientCount int64 `json:"recipientCount"`
 	}
+	sql, args, _, err := target.recipients(r.Context(), h.db)
+	if err != nil {
+		respond(w, 200, nil, err)
+		return
+	}
 	var roleCount int
-	err := h.db.QueryRow(r.Context(), `
+	err = h.db.QueryRow(r.Context(), `
 		SELECT (SELECT count(*) FROM access_roles WHERE id=ANY($2::bigint[])),
-		       (SELECT count(*) FROM (`+recipientIDsSQL+`) recipients)
-	`, target.VerifiedUsers, target.RoleIDs).Scan(&roleCount, &result.RecipientCount)
+		       (SELECT count(*) FROM (`+sql+`) recipients)
+	`, args...).Scan(&roleCount, &result.RecipientCount)
 	if err == nil && roleCount != len(target.RoleIDs) {
 		err = errInvalidAudience
 	}

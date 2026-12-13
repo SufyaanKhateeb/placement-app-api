@@ -24,7 +24,7 @@ func validSourceDomain(domain string) bool {
 }
 
 var (
-	errInvalidAudience = errors.New("choose verified users or valid audience roles")
+	errInvalidAudience = errors.New("choose a valid audience and check each filter, operator and value")
 	errIncompleteDraft = errors.New("post text is required, and job opportunities also need a company and job title")
 	errConflict        = errors.New("the job has changed or is already published")
 )
@@ -100,12 +100,15 @@ type actor struct {
 }
 
 type audience struct {
+	SavedIDs      []int64 `json:"savedIds,omitempty"`
 	VerifiedUsers bool    `json:"verifiedUsers"`
 	RoleIDs       []int64 `json:"roleIds"`
 }
 
 func (a *audience) normalize() error {
-	if len(a.RoleIDs) > 100 {
+	slices.Sort(a.SavedIDs)
+	a.SavedIDs = slices.Compact(a.SavedIDs)
+	if len(a.SavedIDs) > 20 || len(a.SavedIDs) > 0 && a.SavedIDs[0] <= 0 || len(a.RoleIDs) > 100 {
 		return errInvalidAudience
 	}
 	if a.RoleIDs == nil {
@@ -113,13 +116,14 @@ func (a *audience) normalize() error {
 	}
 	slices.Sort(a.RoleIDs)
 	a.RoleIDs = slices.Compact(a.RoleIDs)
-	if (len(a.RoleIDs) == 0 && !a.VerifiedUsers) || (len(a.RoleIDs) > 0 && a.RoleIDs[0] <= 0) {
+	if (len(a.RoleIDs) == 0 && len(a.SavedIDs) == 0 && !a.VerifiedUsers) || (len(a.RoleIDs) > 0 && a.RoleIDs[0] <= 0) {
 		return errInvalidAudience
 	}
 	return nil
 }
 
 type adminOpportunity struct {
+	Snapshot []savedAudience `json:"savedSnapshot,omitempty"`
 	opportunity
 	ApplicationRevision int       `json:"applicationRevision"`
 	Revision            int       `json:"revision"`
@@ -138,7 +142,7 @@ const visibleColumns = `j.id, j.company, j.title, j.description, j.requirements,
 	j.contact, j.application_instructions, COALESCE(j.application_form_id,0), COALESCE(j.application_form_version,0),
 	j.published_at, j.post_kind, j.location, j.source_domain, j.academic_source, j.minimum_cgpa, j.grading_scale, j.no_active_backlogs`
 const adminColumns = visibleColumns + `, j.revision, j.created_at, j.publisher_type, j.publisher_id,
-	j.verified_audience, j.audience_role_ids, j.recipient_count, j.application_revision`
+	j.verified_audience, j.audience_role_ids, j.recipient_count, j.application_revision, j.saved_snapshot`
 
 type deliveredOpportunity struct {
 	EligibilityReason string `json:"eligibilityReason,omitempty"`
@@ -166,9 +170,12 @@ func scanAdmin(row pgx.Row) (adminOpportunity, error) {
 	var publisherID *int
 	var target audience
 	err := row.Scan(append(j.destinations(), &j.Revision, &j.CreatedAt, &publisherType, &publisherID,
-		&target.VerifiedUsers, &target.RoleIDs, &j.RecipientCount, &j.ApplicationRevision)...)
+		&target.VerifiedUsers, &target.RoleIDs, &j.RecipientCount, &j.ApplicationRevision, &j.Snapshot)...)
 	if err == nil && j.PublishedAt != nil {
 		j.PublishedBy = &actor{AccountType: *publisherType, AccountID: *publisherID}
+		for _, s := range j.Snapshot {
+			target.SavedIDs = append(target.SavedIDs, s.ID)
+		}
 		j.Audience = &target
 	}
 	return j, err
@@ -234,7 +241,7 @@ func publish(ctx context.Context, tx pgx.Tx, id int64, revision int, target audi
 		return current, errConflict
 	}
 	if current.PublishedAt != nil {
-		if current.Audience.VerifiedUsers == target.VerifiedUsers && slices.Equal(current.Audience.RoleIDs, target.RoleIDs) {
+		if current.Audience.VerifiedUsers == target.VerifiedUsers && slices.Equal(current.Audience.RoleIDs, target.RoleIDs) && slices.Equal(current.Audience.SavedIDs, target.SavedIDs) {
 			return current, nil
 		}
 		return current, errConflict
@@ -251,11 +258,15 @@ func publish(ctx context.Context, tx pgx.Tx, id int64, revision int, target audi
 	}
 
 	// Snapshot the same deduplicated audience used by the estimate.
+	sql, args, snapshot, err := target.recipients(ctx, tx, id, current.Kind == "job")
+	if err != nil {
+		return current, err
+	}
 	var deliveries int64
 	err = tx.QueryRow(ctx, `
 		WITH delivered AS (
 			INSERT INTO job_deliveries (user_id, job_id)
-			SELECT recipients.user_id, $3 FROM (`+recipientIDsSQL+`) recipients
+			SELECT recipients.user_id, $3 FROM (`+sql+`) recipients
 			ON CONFLICT (user_id, job_id) DO NOTHING RETURNING user_id, job_id
 		), notified AS (
 			INSERT INTO notifications (recipient_type, recipient_id, kind, target_id, revision)
@@ -263,21 +274,21 @@ func publish(ctx context.Context, tx pgx.Tx, id int64, revision int, target audi
 			ON CONFLICT DO NOTHING
 		)
 		SELECT count(*) FROM delivered
-	`, target.VerifiedUsers, target.RoleIDs, id, current.Kind == "job").Scan(&deliveries)
+	`, args...).Scan(&deliveries)
 	if err != nil {
 		return current, err
 	}
 	current, err = scanAdmin(tx.QueryRow(ctx, `
 		UPDATE job_opportunities AS j
 		SET published_at=clock_timestamp(), publisher_type=$2, publisher_id=$3,
-		    verified_audience=$4, audience_role_ids=$5, recipient_count=$6
+		    verified_audience=$4, audience_role_ids=$5, recipient_count=$6, saved_snapshot=$7
 		WHERE id=$1 RETURNING `+adminColumns,
-		id, publisher.Type, publisher.Id, target.VerifiedUsers, target.RoleIDs, deliveries))
+		id, publisher.Type, publisher.Id, target.VerifiedUsers, target.RoleIDs, deliveries, snapshot))
 	if err != nil {
 		return current, err
 	}
 	err = access.Audit(ctx, tx, publisher, "job.published", map[string]any{
-		"jobId": id, "audience": target, "recipientCount": current.RecipientCount,
+		"jobId": id, "audience": target, "savedSnapshot": snapshot, "recipientCount": current.RecipientCount,
 	})
 	return current, err
 }
