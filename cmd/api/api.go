@@ -28,7 +28,7 @@ func newHandler(db *pgxpool.Pool, frontendOrigin string, syncSettings studentsyn
 	userStore := user.NewStore(db)
 	userService := user.NewUserService(userStore)
 	authService := &auth.AuthService{}
-	jobs.RegisterRoutes(mux, db, authService, frontendOrigin)
+	jobs.RegisterRoutes(mux, db, authService, frontendOrigin, syncSettings.SourceIDs())
 	notifications.RegisterRoutes(mux, db, authService, frontendOrigin)
 	syncSettings.RegisterRoutes(mux, db, authService, frontendOrigin)
 	accessStore := access.Store{DB: db}

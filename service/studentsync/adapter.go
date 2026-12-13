@@ -177,3 +177,12 @@ func decodeRecord(raw json.RawMessage) (record, string) {
 	}
 	return r, ""
 }
+
+// SourceIDs lets publishers choose a connector without exposing its settings or run details.
+func (s Settings) SourceIDs() []string {
+	ids := make([]string, len(s.sources))
+	for i, source := range s.sources {
+		ids[i] = source.ID
+	}
+	return ids
+}

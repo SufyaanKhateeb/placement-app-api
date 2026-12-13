@@ -13,10 +13,27 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+type eligibilityError string
+
+func (e eligibilityError) Error() string { return string(e) }
+
+// Evaluate the same private decision for the feed, form and submission.
+// Cross multiplication avoids rounding the converted CGPA at the cutoff.
+const eligibilitySQL = `CASE
+ WHEN j.academic_source='' THEN ''
+ WHEN s.user_id IS NULL THEN 'Student information is missing. Contact the placement office.'
+ WHEN s.last_seen_at < statement_timestamp() - interval '168 hours' THEN 'Student information is over seven days old. Request a refresh from the placement office.'
+ WHEN j.minimum_cgpa IS NOT NULL AND s.cgpa IS NULL THEN 'CGPA is missing. Contact the placement office.'
+ WHEN j.no_active_backlogs AND s.active_backlog_count IS NULL THEN 'Backlog status is missing. Contact the placement office.'
+ WHEN s.cgpa::numeric * j.grading_scale::numeric < j.minimum_cgpa::numeric * s.cgpa_scale::numeric THEN 'You do not meet the minimum CGPA.'
+ WHEN j.no_active_backlogs AND s.active_backlog_count > 0 THEN 'This job requires no active backlogs.'
+ ELSE '' END`
+
 const deliveredJoins = ` FROM job_deliveries d
 	JOIN job_opportunities j ON j.id=d.job_id
 	JOIN app_user u ON u.id=d.user_id
-	LEFT JOIN job_applications a ON a.user_id=d.user_id AND a.job_id=d.job_id`
+	LEFT JOIN synced_student_records s ON s.source=j.academic_source AND s.user_id=d.user_id
+ LEFT JOIN job_applications a ON a.user_id=d.user_id AND a.job_id=d.job_id`
 const deliveredEligibilitySQL = `j.published_at IS NOT NULL AND ` + placementVerifiedSQL
 const deliveredScope = ` WHERE d.user_id=$1 AND ` + deliveredEligibilitySQL
 const deliveredJobs = deliveredJoins + deliveredScope
@@ -37,7 +54,7 @@ const applicationUpdatePendingSQL = `(` + acceptsApplicationsSQL + ` AND a.id IS
 	AND (saved_form.form_id IS NULL OR NOT ` + applicationQuestionsMatchSQL + `))`
 
 const selectDelivered = `SELECT ` + visibleColumns + `, (` + acceptsApplicationsSQL + `),
-	a.applied_at, COALESCE(a.form_self_reported, false)` + deliveredJobs
+	a.applied_at, COALESCE(a.form_self_reported, false), ` + eligibilitySQL + deliveredJobs
 
 var errApplicationsClosed = errors.New("this opportunity is closed to applications")
 var errApplicationFormChanged = errors.New("the application form changed. Open the current form before submitting")
@@ -93,20 +110,23 @@ func (h handler) getApplication(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	session, _ := middlewares.Session(ctx)
 	var result applicationView
+	var blocked string
 	var accepts bool
 	var current, saved forms.PublishedForm
 	var currentDefinition, savedDefinition *forms.Definition
-	err := h.db.QueryRow(ctx, "SELECT "+acceptsApplicationsSQL+", "+applicationUpdatePendingSQL+`,
+	err := h.db.QueryRow(ctx, "SELECT "+eligibilitySQL+", "+acceptsApplicationsSQL+", "+applicationUpdatePendingSQL+`,
 		j.title, j.company, a.applied_at, a.answers,
 		COALESCE(current_form.form_id,0), COALESCE(current_form.version,0), current_form.definition,
 		COALESCE(saved_form.form_id,0), COALESCE(saved_form.version,0), saved_form.definition`+
 		deliveredJoins+applicationFormJoins+deliveredScope+" AND d.job_id=$2 AND j.post_kind='job'", session.Id, id).
-		Scan(&accepts, &result.UpdatePending, &result.JobTitle, &result.Company, &result.AppliedAt, &result.Values,
+		Scan(&blocked, &accepts, &result.UpdatePending, &result.JobTitle, &result.Company, &result.AppliedAt, &result.Values,
 			&current.ID, &current.Version, &currentDefinition, &saved.ID, &saved.Version, &savedDefinition)
 	if err == nil {
 		switch {
 		case result.AppliedAt == nil && !accepts:
 			err = errApplicationsClosed
+		case blocked != "" && (result.AppliedAt == nil || result.UpdatePending):
+			err = eligibilityError(blocked)
 		case currentDefinition != nil && (result.AppliedAt == nil || result.UpdatePending):
 			current.Definition = *currentDefinition
 			result.Form = &current
@@ -175,15 +195,16 @@ func (h handler) apply(w http.ResponseWriter, r *http.Request) {
 		if input.Update {
 			return updateApplication(ctx, tx, session.Id, id, input, &result)
 		}
+		var blocked string
 		var accepts bool
 		var receivedAt time.Time
 		var formID *int64
 		var formVersion *int
 		var appliedAt *time.Time
-		err := tx.QueryRow(ctx, "SELECT "+acceptsApplicationsSQL+", statement_timestamp(), j.application_form_id, j.application_form_version, "+
+		err := tx.QueryRow(ctx, "SELECT "+eligibilitySQL+", "+acceptsApplicationsSQL+", statement_timestamp(), j.application_form_id, j.application_form_version, "+
 			"a.applied_at, COALESCE(a.form_self_reported, false)"+deliveredJobs+
 			" AND d.job_id=$2 FOR SHARE OF j FOR KEY SHARE OF d", session.Id, id).
-			Scan(&accepts, &receivedAt, &formID, &formVersion, &appliedAt, &result.FormSelfReported)
+			Scan(&blocked, &accepts, &receivedAt, &formID, &formVersion, &appliedAt, &result.FormSelfReported)
 		if err != nil {
 			return err
 		}
@@ -193,6 +214,9 @@ func (h handler) apply(w http.ResponseWriter, r *http.Request) {
 		}
 		if !accepts {
 			return errApplicationsClosed
+		}
+		if blocked != "" {
+			return eligibilityError(blocked)
 		}
 		var answers any
 		if formID != nil {
@@ -230,14 +254,15 @@ func updateApplication(ctx context.Context, tx pgx.Tx, userID int, jobID int64, 
 	if err != nil {
 		return err
 	}
+	var blocked string
 	var accepts, pending, savedCurrent bool
 	var formID *int64
 	var version *int
-	err = tx.QueryRow(ctx, "SELECT "+acceptsApplicationsSQL+", "+applicationUpdatePendingSQL+`,
+	err = tx.QueryRow(ctx, "SELECT "+eligibilitySQL+", "+acceptsApplicationsSQL+", "+applicationUpdatePendingSQL+`,
 		(a.form_id,a.form_version) IS NOT DISTINCT FROM (j.application_form_id,j.application_form_version),
 		j.application_form_id, j.application_form_version, a.applied_at, a.form_self_reported`+
 		deliveredJoins+applicationFormJoins+deliveredScope+" AND d.job_id=$2 AND a.id IS NOT NULL", userID, jobID).
-		Scan(&accepts, &pending, &savedCurrent, &formID, &version, &receipt.AppliedAt, &receipt.FormSelfReported)
+		Scan(&blocked, &accepts, &pending, &savedCurrent, &formID, &version, &receipt.AppliedAt, &receipt.FormSelfReported)
 	if err != nil {
 		return err
 	}
@@ -252,6 +277,9 @@ func updateApplication(ctx context.Context, tx pgx.Tx, userID int, jobID int64, 
 	}
 	if !pending {
 		return errNoApplicationUpdate
+	}
+	if blocked != "" {
+		return eligibilityError(blocked)
 	}
 	answers, err := input.checkAnswers(ctx, tx)
 	if err != nil {

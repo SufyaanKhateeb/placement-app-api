@@ -129,7 +129,7 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 	exec("INSERT INTO form_verifications (submission_id, access_role_id) VALUES ($1,$2)", submissionID, firstRole)
 
 	mux := http.NewServeMux()
-	RegisterRoutes(mux, pool, sessions, "https://example.invalid")
+	RegisterRoutes(mux, pool, sessions, "https://example.invalid", []string{"college"})
 	forms.RegisterRoutes(mux, pool, sessions, "https://example.invalid")
 	request := func(method, path, who, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(body)).WithContext(ctx)
@@ -166,6 +166,36 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 		}
 		return job
 	}
+	t.Run("academic eligibility follows the current synced record", func(t *testing.T) {
+		job := newJob(`{"title":"Graduate","company":"College","description":"Hiring","academicSource":"college","minimumCgpa":7.5,"gradingScale":10,"noActiveBacklogs":true}`)
+		check(request(http.MethodPut, fmt.Sprintf("%s/%d/publication", adminPath, job.ID), "publisher", `{"revision":1,"audience":{"verifiedUsers":true}}`), http.StatusOK)
+		path := fmt.Sprintf("/api/v1/jobs/%d", job.ID)
+		denied := func(reason string) {
+			t.Helper()
+			detail := request(http.MethodGet, path, "verified", "")
+			check(detail, http.StatusOK)
+			if !strings.Contains(detail.Body.String(), reason) {
+				t.Fatal(detail.Body.String())
+			}
+			response := request(http.MethodPut, path+"/application", "verified", "")
+			check(response, http.StatusForbidden)
+			if !strings.Contains(response.Body.String(), reason) {
+				t.Fatal(response.Body.String())
+			}
+		}
+		denied("Student information is missing")
+		exec("INSERT INTO synced_student_records(source,student_id,user_id,last_seen_at) VALUES ('college',$1,$2,now())", fixture, verified)
+		denied("CGPA is missing")
+		exec("UPDATE synced_student_records SET cgpa=2.99,cgpa_scale=4,active_backlog_count=0 WHERE user_id=$1", verified)
+		denied("minimum CGPA")
+		exec("UPDATE synced_student_records SET cgpa=3,active_backlog_count=1 WHERE user_id=$1", verified)
+		denied("no active backlogs")
+		exec("UPDATE synced_student_records SET active_backlog_count=0,last_seen_at=now()-interval '8 days' WHERE user_id=$1", verified)
+		denied("seven days")
+		exec("UPDATE synced_student_records SET last_seen_at=now() WHERE user_id=$1", verified)
+		check(request(http.MethodPut, path+"/application", "verified", ""), http.StatusOK)
+		exec("DELETE FROM job_opportunities WHERE id=$1", job.ID)
+	})
 	check(request(http.MethodPost, adminPath, "", "{}"), http.StatusUnauthorized)
 	check(request(http.MethodPost, adminPath, "denied-admin", "{}"), http.StatusForbidden)
 	check(request(http.MethodPost, adminPath, "outsider", "{}"), http.StatusForbidden)

@@ -270,9 +270,19 @@ func TestStudentSyncPostgres(t *testing.T) {
 	expect(send("POST", tickPath, "", "", scheduleKey), 204)
 
 	setFixture(200, `{"version":1,"records":[{"studentId":"A","email":"two@example.invalid"},{"studentId":"B","cgpa":{"value":3,"scale":4},"activeBacklogCount":0}]}`, nil, nil)
+	// Student B has no grades until the scheduled connector run.
+	exec(`UPDATE app_user SET verified=true WHERE id=2`)
+	exec(`INSERT INTO job_opportunities(company,title,description,requirements,contact,application_instructions,
+ published_at,publisher_type,publisher_id,verified_audience,recipient_count,academic_source,minimum_cgpa,grading_scale,no_active_backlogs)
+ VALUES ('Employer','Intern','Open','','','',now(),'admin',1,true,1,'registrar',7.5,10,true)`)
+	exec(`INSERT INTO job_deliveries(user_id,job_id) VALUES (2,1)`)
+	applicant := token(types.RoleUser, 2)
+	const applyPath = "/api/v1/jobs/1/application"
+	expect(send("PUT", applyPath, origin, applicant, ""), http.StatusForbidden)
 	exec(`UPDATE student_sync_runs SET started_at = started_at - interval '2 hours'`)
 	response = send("POST", tickPath, "", "", scheduleKey)
 	expect(response, 200)
+	expect(send("PUT", applyPath, origin, applicant, ""), http.StatusOK)
 	var scheduled syncRun
 	decode(response, &scheduled)
 	if scheduled.Trigger != "scheduled" || scheduled.Updated != 1 || scheduled.Rejected != 1 ||

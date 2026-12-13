@@ -30,19 +30,23 @@ var (
 )
 
 type draft struct {
-	Kind         string     `json:"kind"`
-	Location     string     `json:"location"`
-	Company      string     `json:"company"`
-	SourceDomain string     `json:"sourceDomain,omitempty"`
-	Title        string     `json:"title"`
-	Description  string     `json:"description"`
-	Requirements string     `json:"requirements"`
-	Deadline     *time.Time `json:"deadline,omitempty"`
-	Contact      string     `json:"contact"`
+	AcademicSource   string     `json:"academicSource,omitempty"`
+	MinimumCGPA      *float64   `json:"minimumCgpa,omitempty"`
+	GradingScale     *float64   `json:"gradingScale,omitempty"`
+	NoActiveBacklogs bool       `json:"noActiveBacklogs,omitempty"`
+	Kind             string     `json:"kind"`
+	Location         string     `json:"location"`
+	Company          string     `json:"company"`
+	SourceDomain     string     `json:"sourceDomain,omitempty"`
+	Title            string     `json:"title"`
+	Description      string     `json:"description"`
+	Requirements     string     `json:"requirements"`
+	Deadline         *time.Time `json:"deadline,omitempty"`
+	Contact          string     `json:"contact"`
 	applicationDetails
 }
 
-func (d *draft) normalize() error {
+func (d *draft) normalize(sources []string) error {
 	switch d.Kind {
 	case "", "job":
 		d.Kind = "job"
@@ -51,8 +55,17 @@ func (d *draft) normalize() error {
 		d.SourceDomain = ""
 		d.ApplicationFormID, d.ApplicationFormVersion = 0, 0
 		d.Deadline = nil
+		d.MinimumCGPA, d.GradingScale, d.NoActiveBacklogs = nil, nil, false
 	default:
 		return errors.New("choose a blank post or job opportunity")
+	}
+	if (d.MinimumCGPA == nil) != (d.GradingScale == nil) || (d.MinimumCGPA != nil && (*d.GradingScale <= 0 || *d.MinimumCGPA < 0 || *d.MinimumCGPA > *d.GradingScale)) {
+		return errors.New("enter a minimum CGPA between zero and the grading scale maximum")
+	}
+	if d.MinimumCGPA == nil && !d.NoActiveBacklogs {
+		d.AcademicSource = ""
+	} else if !slices.Contains(sources, d.AcademicSource) {
+		return errors.New("choose a configured student sync source")
 	}
 	d.SourceDomain = strings.ToLower(strings.TrimSpace(d.SourceDomain))
 	if d.SourceDomain != "" && !validSourceDomain(d.SourceDomain) {
@@ -123,11 +136,12 @@ type page[T any] struct {
 
 const visibleColumns = `j.id, j.company, j.title, j.description, j.requirements, j.deadline,
 	j.contact, j.application_instructions, COALESCE(j.application_form_id,0), COALESCE(j.application_form_version,0),
-	j.published_at, j.post_kind, j.location, j.source_domain`
+	j.published_at, j.post_kind, j.location, j.source_domain, j.academic_source, j.minimum_cgpa, j.grading_scale, j.no_active_backlogs`
 const adminColumns = visibleColumns + `, j.revision, j.created_at, j.publisher_type, j.publisher_id,
 	j.verified_audience, j.audience_role_ids, j.recipient_count, j.application_revision`
 
 type deliveredOpportunity struct {
+	EligibilityReason string `json:"eligibilityReason,omitempty"`
 	opportunity
 	AcceptsApplications bool       `json:"acceptsApplications"`
 	AppliedAt           *time.Time `json:"appliedAt,omitempty"`
@@ -136,14 +150,14 @@ type deliveredOpportunity struct {
 
 func scanDelivered(row pgx.Row) (deliveredOpportunity, error) {
 	var j deliveredOpportunity
-	err := row.Scan(append(j.destinations(), &j.AcceptsApplications, &j.AppliedAt, &j.FormSelfReported)...)
+	err := row.Scan(append(j.destinations(), &j.AcceptsApplications, &j.AppliedAt, &j.FormSelfReported, &j.EligibilityReason)...)
 	return j, err
 }
 
 func (j *opportunity) destinations() []any {
 	return []any{&j.ID, &j.Company, &j.Title, &j.Description, &j.Requirements,
 		&j.Deadline, &j.Contact, &j.ApplicationInstructions, &j.ApplicationFormID, &j.ApplicationFormVersion,
-		&j.PublishedAt, &j.Kind, &j.Location, &j.SourceDomain}
+		&j.PublishedAt, &j.Kind, &j.Location, &j.SourceDomain, &j.AcademicSource, &j.MinimumCGPA, &j.GradingScale, &j.NoActiveBacklogs}
 }
 
 func scanAdmin(row pgx.Row) (adminOpportunity, error) {
@@ -166,10 +180,10 @@ func createDraft(ctx context.Context, tx pgx.Tx, input draft) (adminOpportunity,
 	}
 	return scanAdmin(tx.QueryRow(ctx, `
 		INSERT INTO job_opportunities AS j (company, title, description, requirements, deadline, contact,
-		    application_instructions, application_form_id, application_form_version, post_kind, location, source_domain)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8::bigint,0), NULLIF($9::integer,0), $10, $11, $12) RETURNING `+adminColumns,
+		    application_instructions, application_form_id, application_form_version, post_kind, location, source_domain, academic_source, minimum_cgpa, grading_scale, no_active_backlogs)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8::bigint,0), NULLIF($9::integer,0), $10, $11, $12, $13, $14, $15, $16) RETURNING `+adminColumns,
 		input.Company, input.Title, input.Description, input.Requirements, input.Deadline, input.Contact,
-		input.ApplicationInstructions, input.ApplicationFormID, input.ApplicationFormVersion, input.Kind, input.Location, input.SourceDomain))
+		input.ApplicationInstructions, input.ApplicationFormID, input.ApplicationFormVersion, input.Kind, input.Location, input.SourceDomain, input.AcademicSource, input.MinimumCGPA, input.GradingScale, input.NoActiveBacklogs))
 }
 
 func updateDraft(ctx context.Context, tx pgx.Tx, id int64, revision int, input draft) (adminOpportunity, error) {
@@ -187,10 +201,10 @@ func updateDraft(ctx context.Context, tx pgx.Tx, id int64, revision int, input d
 		UPDATE job_opportunities AS j
 		SET company=$2, title=$3, description=$4, requirements=$5, deadline=$6, contact=$7,
 		    application_instructions=$8, application_form_id=NULLIF($9::bigint,0),
-		    application_form_version=NULLIF($10::integer,0), post_kind=$11, location=$12, source_domain=$13, revision=revision+1
+		    application_form_version=NULLIF($10::integer,0), post_kind=$11, location=$12, source_domain=$13, academic_source=$14, minimum_cgpa=$15, grading_scale=$16, no_active_backlogs=$17, revision=revision+1
 		WHERE id=$1 RETURNING `+adminColumns,
 		id, input.Company, input.Title, input.Description, input.Requirements, input.Deadline, input.Contact,
-		input.ApplicationInstructions, input.ApplicationFormID, input.ApplicationFormVersion, input.Kind, input.Location, input.SourceDomain))
+		input.ApplicationInstructions, input.ApplicationFormID, input.ApplicationFormVersion, input.Kind, input.Location, input.SourceDomain, input.AcademicSource, input.MinimumCGPA, input.GradingScale, input.NoActiveBacklogs))
 }
 
 func lockOpportunity(ctx context.Context, tx pgx.Tx, id int64) (adminOpportunity, error) {
