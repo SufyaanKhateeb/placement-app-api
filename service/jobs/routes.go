@@ -23,18 +23,22 @@ import (
 const adminPath = "/api/v1/admin/jobs"
 
 type handler struct {
-	db     *pgxpool.Pool
-	access access.Store
-	origin string
+	db      *pgxpool.Pool
+	access  access.Store
+	origin  string
+	sources []string
 }
 
-func RegisterRoutes(mux *http.ServeMux, db *pgxpool.Pool, auth types.AuthService, origin string) {
-	h := handler{db: db, access: access.Store{DB: db}, origin: origin}
+func RegisterRoutes(mux *http.ServeMux, db *pgxpool.Pool, auth types.AuthService, origin string, sources []string) {
+	h := handler{db: db, access: access.Store{DB: db}, origin: origin, sources: sources}
 	admin := middlewares.Authenticate(auth, h.access.Resolve, types.RoleAdmin, access.PublishJobs)
 	adminSession := middlewares.Authenticate(auth, h.access.Resolve, types.RoleAdmin)
 	applicantViewer := middlewares.Authenticate(auth, h.access.Resolve, types.RoleAdmin, access.ViewApplicants)
 	user := middlewares.Authenticate(auth, h.access.Resolve, types.RoleUser)
 
+	mux.Handle("GET "+adminPath+"/academic-sources", admin(func(w http.ResponseWriter, r *http.Request) {
+		utils.WriteJson(w, http.StatusOK, h.sources)
+	}))
 	mux.Handle("GET "+adminPath, adminSession(h.adminList))
 	mux.Handle("GET "+adminPath+"/{id}", admin(h.adminGet))
 	mux.Handle("GET "+adminPath+"/{id}/applicants", applicantViewer(h.applicants))
@@ -106,6 +110,7 @@ func readCursor(w http.ResponseWriter, r *http.Request) (int64, bool) {
 
 func respond(w http.ResponseWriter, status int, value any, err error) {
 	var invalid forms.AnswerErrors
+	var blocked eligibilityError
 	switch {
 	case err == nil:
 		utils.WriteJson(w, status, value)
@@ -115,6 +120,8 @@ func respond(w http.ResponseWriter, status int, value any, err error) {
 		utils.WriteJsonError(w, http.StatusForbidden, err)
 	case errors.Is(err, errConflict), errors.Is(err, errApplicationDetailsChanged):
 		utils.WriteAPIError(w, http.StatusConflict, "job_changed", err, nil)
+	case errors.As(err, &blocked):
+		utils.WriteAPIError(w, http.StatusForbidden, "ineligible", blocked, nil)
 	case errors.Is(err, errApplicationsClosed):
 		utils.WriteAPIError(w, http.StatusConflict, "applications_closed", err, nil)
 	case errors.Is(err, errApplicationFormChanged):
@@ -139,7 +146,7 @@ func (h handler) create(w http.ResponseWriter, r *http.Request) {
 	if !readInput(w, r, &input) {
 		return
 	}
-	if err := input.normalize(); err != nil {
+	if err := input.normalize(h.sources); err != nil {
 		utils.WriteJsonError(w, http.StatusBadRequest, err)
 		return
 	}
@@ -168,7 +175,7 @@ func (h handler) update(w http.ResponseWriter, r *http.Request) {
 	if !readInput(w, r, &input) || !validRevision(w, input.Revision) {
 		return
 	}
-	if err := input.draft.normalize(); err != nil {
+	if err := input.draft.normalize(h.sources); err != nil {
 		utils.WriteJsonError(w, http.StatusBadRequest, err)
 		return
 	}
