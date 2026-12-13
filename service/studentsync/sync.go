@@ -144,11 +144,12 @@ type inputRecord struct {
 }
 
 type academicRecord struct {
-	StudentID string   `json:"student_id"`
-	UserID    int      `json:"user_id"`
-	CGPA      *float64 `json:"cgpa"`
-	Scale     *float64 `json:"cgpa_scale"`
-	Backlogs  *int32   `json:"active_backlog_count"`
+	Attributes audienceAttributes `json:"attributes"`
+	StudentID  string             `json:"student_id"`
+	UserID     int                `json:"user_id"`
+	CGPA       *float64           `json:"cgpa"`
+	Scale      *float64           `json:"cgpa_scale"`
+	Backlogs   *int32             `json:"active_backlog_count"`
 }
 
 func applySnapshot(ctx context.Context, tx pgx.Tx, sourceID string, snapshot Snapshot, result *runResult) error {
@@ -192,7 +193,7 @@ func applySnapshot(ctx context.Context, tx pgx.Tx, sourceID string, snapshot Sna
 			result.reject(row.row, problem)
 			continue
 		}
-		record := academicRecord{StudentID: row.StudentID, UserID: userID, Backlogs: row.Backlogs}
+		record := academicRecord{Attributes: row.audienceAttributes, StudentID: row.StudentID, UserID: userID, Backlogs: row.Backlogs}
 		if row.CGPA != nil {
 			record.CGPA, record.Scale = row.CGPA.Value, row.CGPA.Scale
 		}
@@ -304,17 +305,22 @@ func matchAccount(r record, byStudentID map[string]int, byUserID map[int]string,
 const storeSnapshotSQL = `
 	WITH input AS (
 	    SELECT * FROM jsonb_to_recordset($2::jsonb)
-	    AS x(student_id text, user_id integer, cgpa double precision, cgpa_scale double precision, active_backlog_count integer)
+	    AS x(student_id text, user_id integer, cgpa double precision, cgpa_scale double precision, active_backlog_count integer, attributes jsonb)
+	), fields AS (
+	    INSERT INTO audience_fields (name, kind)
+	    SELECT DISTINCT 'custom.' || jsonb_typeof(value) || '.' || key, jsonb_typeof(value)
+	    FROM input CROSS JOIN LATERAL jsonb_each(attributes->'custom')
+	    ORDER BY 1 ON CONFLICT DO NOTHING
 	), saved AS (
 	    INSERT INTO synced_student_records
-	        (source, student_id, user_id, cgpa, cgpa_scale, active_backlog_count, last_seen_at)
-	    SELECT $1, student_id, user_id, cgpa, cgpa_scale, active_backlog_count, $3 FROM input
+	        (source, student_id, user_id, cgpa, cgpa_scale, active_backlog_count, attributes, last_seen_at)
+	    SELECT $1, student_id, user_id, cgpa, cgpa_scale, active_backlog_count, attributes, $3 FROM input
 	    ON CONFLICT (source, student_id) DO UPDATE SET
 	        cgpa = EXCLUDED.cgpa, cgpa_scale = EXCLUDED.cgpa_scale,
-	        active_backlog_count = EXCLUDED.active_backlog_count, last_seen_at = EXCLUDED.last_seen_at
+	        active_backlog_count = EXCLUDED.active_backlog_count, attributes = EXCLUDED.attributes, last_seen_at = EXCLUDED.last_seen_at
 	)
 	SELECT count(*) FROM input i
 	LEFT JOIN synced_student_records s ON s.source = $1 AND s.student_id = i.student_id
-	WHERE s.student_id IS NULL OR (s.cgpa, s.cgpa_scale, s.active_backlog_count)
-	    IS DISTINCT FROM (i.cgpa, i.cgpa_scale, i.active_backlog_count)
+	WHERE s.student_id IS NULL OR (s.cgpa, s.cgpa_scale, s.active_backlog_count, s.attributes)
+	    IS DISTINCT FROM (i.cgpa, i.cgpa_scale, i.active_backlog_count, i.attributes)
 `

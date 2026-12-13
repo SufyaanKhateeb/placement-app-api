@@ -134,7 +134,19 @@ func validAdapterURL(raw string) bool {
 	return u.Scheme == "http" && (u.Hostname() == "localhost" || net.ParseIP(u.Hostname()).IsLoopback())
 }
 
+type audienceAttributes struct {
+	Department     string         `json:"department,omitempty"`
+	CurrentYear    int            `json:"currentYear,omitempty"`
+	GraduationYear int            `json:"graduationYear,omitempty"`
+	YearOfStudy    int            `json:"yearOfStudy,omitempty"`
+	ProgramYears   int            `json:"programYears,omitempty"`
+	Custom         map[string]any `json:"custom,omitempty"`
+}
+
+var attributeName = regexp.MustCompile("^[a-zA-Z][a-zA-Z0-9_]{0,63}$")
+
 type record struct {
+	audienceAttributes
 	StudentID string      `json:"studentId"`
 	Email     *string     `json:"email"`
 	CGPA      *gradePoint `json:"cgpa"`
@@ -174,6 +186,32 @@ func decodeRecord(raw json.RawMessage) (record, string) {
 	}
 	if r.Backlogs != nil && *r.Backlogs < 0 {
 		return r, "invalid_backlog_count"
+	}
+	r.Department = strings.TrimSpace(r.Department)
+	if len(r.Department) > 128 || strings.ContainsRune(r.Department, 0) || len(r.Custom) > 50 ||
+		r.CurrentYear != 0 && (r.CurrentYear < 1000 || r.CurrentYear > 9999) ||
+		r.GraduationYear != 0 && (r.GraduationYear < 1000 || r.GraduationYear > 9999) ||
+		r.YearOfStudy < 0 || r.YearOfStudy > 100 || r.ProgramYears < 0 || r.ProgramYears > 100 {
+		return r, "invalid_attribute"
+	}
+	for key, v := range r.Custom {
+		if !attributeName.MatchString(key) {
+			return r, "invalid_attribute"
+		}
+		switch value := v.(type) {
+		case bool, float64:
+		case string:
+			if len(value) > 256 || strings.ContainsRune(value, 0) {
+				return r, "invalid_attribute"
+			}
+			if strings.TrimSpace(value) == "" {
+				delete(r.Custom, key)
+			}
+		case nil:
+			delete(r.Custom, key)
+		default:
+			return r, "invalid_attribute"
+		}
 	}
 	return r, ""
 }

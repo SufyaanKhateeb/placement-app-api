@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -321,4 +322,79 @@ func TestStudentSyncPostgres(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT cgpa IS NULL FROM synced_student_records WHERE user_id=1`).Scan(&preserved); err != nil || !preserved {
 		t.Fatalf("failed storage changed the record: %v", err)
 	}
+
+	t.Run("dynamic audiences follow sync and freeze on publication", func(t *testing.T) {
+		const jobs = "/api/v1/admin/jobs"
+		const audiences = jobs + "/audiences"
+		call := func(method, path, body, cookie string, status int) string {
+			t.Helper()
+			req := httptest.NewRequest(method, path, strings.NewReader(body)).WithContext(ctx)
+			req.Header.Set("Origin", origin)
+			req.Header.Set("Content-Type", "application/json")
+			req.AddCookie(&http.Cookie{Name: "ACCESS_TOKEN", Value: cookie})
+			res := httptest.NewRecorder()
+			server.ServeHTTP(res, req)
+			expect(res, status)
+			return res.Body.String()
+		}
+		for _, cookie := range []string{ordinary, student} {
+			call("GET", audiences, "", cookie, 403)
+			call("POST", audiences+"/preview", "{}", cookie, 403)
+			call("POST", audiences, "{}", cookie, 403)
+		}
+		preview := func(rule string, count string) {
+			t.Helper()
+			got := call("POST", audiences+"/preview", `{"rule":`+rule+"}", super, 200)
+			if !strings.Contains(got, `"total":`+count) {
+				t.Fatal(got)
+			}
+		}
+		const years = `{"field":"currentYear","op":"eq","other":"graduationYear"}`
+		preview(years, "0")
+		preview(`{"field":"department","op":"missing"}`, "6")
+		call("POST", audiences+"/preview", `{"rule":{"field":"yearOfStudy","op":"eq","other":"graduationYear"}}`, super, 400)
+		call("POST", audiences, `{"name":"Bad","rule":{"field":"password","op":"present"}}`, super, 400)
+		estimate := func(count string) {
+			got := call("POST", jobs+"/audience-preview", `{"savedIds":[1,2]}`, super, 200)
+			if !strings.Contains(got, `"recipientCount":`+count) {
+				t.Fatal(got)
+			}
+		}
+		estimate("0")
+		setFixture(200, `{"version":1,"records":[{"studentId":"A","currentYear":2026,"graduationYear":2026},{"studentId":"B","department":"Engineering","programYears":4,"yearOfStudy":4,"custom":{"campus":"Main"}}]}`, nil, nil)
+		if result := manual(); result.Updated != 2 {
+			t.Fatal(result)
+		}
+		preview(years, "1")
+		preview(`{"field":"finalYear","op":"eq","value":"true"}`, "2")
+		estimate("1")
+		const campus = `{"field":"custom.string.campus","op":"eq","value":"Main"}`
+		preview(campus, "1")
+		preview(`{"join":"or","rules":[`+years+`,{"join":"and","rules":[`+campus+`,{"field":"verified","op":"eq","value":"true"}]}]}`, "2")
+		preview(`{"field":"department","op":"ne","value":"Engineering"}`, "0")
+		preview(`{"field":"createdAt","op":"gte","value":"2000-01-01"}`, "6")
+		call("POST", audiences+"/preview", `{"rule":{"field":"activeBacklogCount","op":"gt","value":"NaN"}}`, super, 400)
+		call("POST", audiences+"/preview", `{"rule":{"join":"or","rules":[]}}`, super, 400)
+		call("POST", audiences, `{"name":"Main campus","rule":`+campus+"}", super, 200)
+		call("POST", jobs, `{"company":"Employer","title":"Engineer","description":"Join"}`, super, 201)
+		publish := func() {
+			got := call("PUT", jobs+"/2/publication", `{"revision":1,"audience":{"savedIds":[5,2,1,1]}}`, super, 200)
+			if !strings.Contains(got, `"recipientCount":1`) || !strings.Contains(got, "Main campus") {
+				t.Fatal(got)
+			}
+		}
+		publish()
+		call("POST", audiences, `{"id":5,"name":"Calendar years","rule":`+years+"}", super, 200)
+		setFixture(200, `{"version":1,"records":[{"studentId":"B","programYears":4,"yearOfStudy":3}]}`, nil, nil)
+		manual()
+		estimate("0")
+		publish()
+		var ok bool
+		if err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM job_deliveries WHERE job_id=2 AND user_id=2)=1
+ AND (SELECT count(*) FROM notifications WHERE target_id=2 AND kind='job_delivered')=1
+ AND (SELECT count(*) FROM access_audit WHERE action IN ('audience.created','audience.updated'))=2
+ AND EXISTS(SELECT FROM access_audit WHERE action='job.published' AND detail->'savedSnapshot'->2->>'name'='Main campus')`).Scan(&ok); err != nil || !ok {
+			t.Fatalf("delivery or audit mismatch: %v", err)
+		}
+	})
 }
