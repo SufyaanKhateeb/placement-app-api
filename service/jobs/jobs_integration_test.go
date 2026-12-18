@@ -581,6 +581,21 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 	}
 	answersPath := fmt.Sprintf("%s/%d/answers", applicantsPath, applicantRows.Items[0].ID)
 	check(request(http.MethodGet, answersPath, "publisher", ""), http.StatusForbidden)
+	check(request("GET", fmt.Sprintf("%s/%d/applicants/%d/answers", adminPath, expired.ID, applicantRows.Items[0].ID), "applicant-viewer", ""), 404)
+	if found := readApplications("?q=" + fixture + "-VERIFIED"); len(found.Items) != 1 || found.Items[0].UserID != verified {
+		t.Fatal("expected a case-insensitive applicant email match")
+	}
+	if found := readApplications("?q=absent-person"); len(found.Items) != 0 {
+		t.Fatal("unexpected applicant match")
+	}
+	summary := request("GET", applicantsPath, "applicant-viewer", "").Body.String()
+	if strings.Contains(summary, "I enjoy Go") || strings.Contains(summary, "Why this role?") {
+		t.Fatal("applicant list included answer data")
+	}
+	answerDetail := request("GET", answersPath, "applicant-viewer", "").Body.String()
+	if !strings.Contains(answerDetail, fixture+"-verified@example.invalid") || !strings.Contains(answerDetail, "Summer internship") {
+		t.Fatal("answer detail missing applicant or job context")
+	}
 	for _, view := range []struct{ path, who string }{{answersPath, "applicant-viewer"}, {applicationPath, "verified"}} {
 		saved := request(http.MethodGet, view.path, view.who, "")
 		check(saved, http.StatusOK)
