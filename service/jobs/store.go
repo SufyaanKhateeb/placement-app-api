@@ -181,16 +181,16 @@ func scanAdmin(row pgx.Row) (adminOpportunity, error) {
 	return j, err
 }
 
-func createDraft(ctx context.Context, tx pgx.Tx, input draft) (adminOpportunity, error) {
+func createDraft(ctx context.Context, tx pgx.Tx, input draft, creator types.TokenInput) (adminOpportunity, error) {
 	if err := input.validateForm(ctx, tx); err != nil {
 		return adminOpportunity{}, err
 	}
 	return scanAdmin(tx.QueryRow(ctx, `
 		INSERT INTO job_opportunities AS j (company, title, description, requirements, deadline, contact,
-		    application_instructions, application_form_id, application_form_version, post_kind, location, source_domain, academic_source, minimum_cgpa, grading_scale, no_active_backlogs)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8::bigint,0), NULLIF($9::integer,0), $10, $11, $12, $13, $14, $15, $16) RETURNING `+adminColumns,
+		    application_instructions, application_form_id, application_form_version, post_kind, location, source_domain, academic_source, minimum_cgpa, grading_scale, no_active_backlogs, creator_type, creator_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8::bigint,0), NULLIF($9::integer,0), $10, $11, $12, $13, $14, $15, $16, $17, $18) RETURNING `+adminColumns,
 		input.Company, input.Title, input.Description, input.Requirements, input.Deadline, input.Contact,
-		input.ApplicationInstructions, input.ApplicationFormID, input.ApplicationFormVersion, input.Kind, input.Location, input.SourceDomain, input.AcademicSource, input.MinimumCGPA, input.GradingScale, input.NoActiveBacklogs))
+		input.ApplicationInstructions, input.ApplicationFormID, input.ApplicationFormVersion, input.Kind, input.Location, input.SourceDomain, input.AcademicSource, input.MinimumCGPA, input.GradingScale, input.NoActiveBacklogs, creator.Type, creator.Id))
 }
 
 func updateDraft(ctx context.Context, tx pgx.Tx, id int64, revision int, input draft) (adminOpportunity, error) {
@@ -215,7 +215,7 @@ func updateDraft(ctx context.Context, tx pgx.Tx, id int64, revision int, input d
 }
 
 func lockOpportunity(ctx context.Context, tx pgx.Tx, id int64) (adminOpportunity, error) {
-	return scanAdmin(tx.QueryRow(ctx, "SELECT "+adminColumns+" FROM job_opportunities j WHERE j.id=$1 FOR UPDATE", id))
+	return scanAdmin(tx.QueryRow(ctx, "SELECT "+adminColumns+" FROM job_opportunities j WHERE j.id=$1 AND j.deleted_at IS NULL FOR UPDATE", id))
 }
 
 const placementVerifiedSQL = `(u.verified OR EXISTS (

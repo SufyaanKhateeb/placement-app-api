@@ -12,7 +12,10 @@ import (
 
 const studentApplicationColumns = `a.id, j.id, j.title, j.company, a.applied_at, a.form_self_reported, (` +
 	acceptsApplicationsSQL + `), ` + applicationUpdatePendingSQL
-const studentApplicationScope = deliveredJoins + applicationFormJoins + deliveredScope + " AND " + publishedOpportunitySQL
+
+// Keep receipts available after deletion, with applications closed.
+const studentApplicationScope = deliveredJoins + applicationFormJoins +
+	` WHERE d.user_id=$1 AND j.published_at IS NOT NULL AND j.post_kind='job' AND ` + placementVerifiedSQL
 
 type studentApplication struct {
 	ID      int64  `json:"id"`
