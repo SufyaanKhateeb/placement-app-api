@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/SufyaanKhateeb/college-placement-app-api/middlewares"
@@ -331,8 +332,10 @@ func (h handler) applicants(w http.ResponseWriter, r *http.Request) {
 		SELECT a.id, a.user_id, u.firstname, u.lastname, u.email, a.applied_at, a.form_self_reported, a.answers IS NOT NULL
 		FROM job_applications a JOIN app_user u ON u.id=a.user_id
 		WHERE a.job_id=$1 AND ($2::bigint=0 OR a.id<$2)
+		  AND ($4='' OR strpos(lower(u.firstname || ' ' || u.lastname), lower($4))>0
+		      OR strpos(lower(u.email), lower($4))>0)
 		ORDER BY a.id DESC LIMIT $3
-	`, id, cursor, pageSize+1)
+	`, id, cursor, pageSize+1, strings.TrimSpace(r.URL.Query().Get("q")))
 	if err == nil {
 		result.Items, err = pgx.CollectRows(rows, pgx.RowToStructByPos[applicant])
 		if len(result.Items) > pageSize {
@@ -353,15 +356,23 @@ func (h handler) applicantAnswers(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var result applicationView
+	var result struct {
+		applicationView
+		FirstName string `json:"firstName"`
+		LastName  string `json:"lastName"`
+		Email     string `json:"email"`
+	}
 	var form forms.PublishedForm
 	err := h.db.QueryRow(r.Context(), `
-		SELECT a.applied_at, a.answers, v.form_id, v.version, v.definition
+		SELECT a.applied_at, a.answers, v.form_id, v.version, v.definition,
+		    u.firstname, u.lastname, u.email, j.title, j.company
 		FROM job_applications a
+		JOIN app_user u ON u.id=a.user_id
 		JOIN job_opportunities j ON j.id=a.job_id
 		JOIN form_versions v ON v.form_id=a.form_id AND v.version=a.form_version
 		WHERE a.job_id=$1 AND a.id=$2 AND `+publishedOpportunitySQL, jobID, applicantID).
-		Scan(&result.AppliedAt, &result.Values, &form.ID, &form.Version, &form.Definition)
+		Scan(&result.AppliedAt, &result.Values, &form.ID, &form.Version, &form.Definition,
+			&result.FirstName, &result.LastName, &result.Email, &result.JobTitle, &result.Company)
 	result.Form = &form
 	respond(w, http.StatusOK, result, err)
 }
