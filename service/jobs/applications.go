@@ -34,12 +34,12 @@ const deliveredJoins = ` FROM job_deliveries d
 	JOIN app_user u ON u.id=d.user_id
 	LEFT JOIN synced_student_records s ON s.source=j.academic_source AND s.user_id=d.user_id
  LEFT JOIN job_applications a ON a.user_id=d.user_id AND a.job_id=d.job_id`
-const deliveredEligibilitySQL = `j.published_at IS NOT NULL AND ` + placementVerifiedSQL
+const deliveredEligibilitySQL = `j.deleted_at IS NULL AND j.published_at IS NOT NULL AND ` + placementVerifiedSQL
 const deliveredScope = ` WHERE d.user_id=$1 AND ` + deliveredEligibilitySQL
 const deliveredJobs = deliveredJoins + deliveredScope
 
-const publishedOpportunitySQL = `j.published_at IS NOT NULL AND j.post_kind='job'`
-const acceptsApplicationsSQL = `j.post_kind='job' AND (j.deadline IS NULL OR j.deadline > statement_timestamp())`
+const publishedOpportunitySQL = `j.deleted_at IS NULL AND j.published_at IS NOT NULL AND j.post_kind='job'`
+const acceptsApplicationsSQL = `j.deleted_at IS NULL AND j.post_kind='job' AND (j.deadline IS NULL OR j.deadline > statement_timestamp())`
 const applicationFormJoins = `
 	LEFT JOIN form_versions current_form ON (current_form.form_id,current_form.version)=(j.application_form_id,j.application_form_version)
 	LEFT JOIN form_versions saved_form ON (saved_form.form_id,saved_form.version)=(a.form_id,a.form_version)`

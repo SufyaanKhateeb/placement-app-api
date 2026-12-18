@@ -52,6 +52,9 @@ func RegisterRoutes(mux *http.ServeMux, db *pgxpool.Pool, auth types.AuthService
 	mux.Handle("GET "+adminPath+"/company-icon", admin(h.previewCompanyIcon))
 	mux.Handle("POST "+adminPath+"/audience-preview", admin(h.write(h.audiencePreview)))
 	mux.Handle("POST "+adminPath, admin(h.write(h.create)))
+	mux.Handle("DELETE "+adminPath+"/{id}", admin(h.write(h.deletePost(true))))
+	mux.Handle("GET /api/v1/my-posts", user(h.myPosts))
+	mux.Handle("DELETE /api/v1/my-posts/{id}", user(h.write(h.deletePost(false))))
 	mux.Handle("PUT "+adminPath+"/{id}/draft", admin(h.write(h.update)))
 	mux.Handle("PUT "+adminPath+"/{id}/publication", admin(h.write(h.publish)))
 	mux.Handle("PUT "+adminPath+"/{id}/application-details", admin(h.write(h.updateApplicationDetails)))
@@ -145,7 +148,10 @@ func respond(w http.ResponseWriter, status int, value any, err error) {
 }
 
 func (h handler) create(w http.ResponseWriter, r *http.Request) {
-	var input draft
+	var input struct {
+		draft
+		Audience *audience `json:"audience"`
+	}
 	if !readInput(w, r, &input) {
 		return
 	}
@@ -153,11 +159,20 @@ func (h handler) create(w http.ResponseWriter, r *http.Request) {
 		utils.WriteJsonError(w, http.StatusBadRequest, err)
 		return
 	}
+	if input.Audience != nil {
+		if err := input.Audience.normalize(); err != nil {
+			utils.WriteJsonError(w, http.StatusBadRequest, err)
+			return
+		}
+	}
 	var result adminOpportunity
 	session, _ := middlewares.Session(r.Context())
 	err := h.access.ChangeWithPermission(r.Context(), session, access.PublishJobs, func(tx pgx.Tx) error {
 		var err error
-		result, err = createDraft(r.Context(), tx, input)
+		result, err = createDraft(r.Context(), tx, input.draft, session)
+		if err == nil && input.Audience != nil {
+			result, err = publish(r.Context(), tx, result.ID, result.Revision, *input.Audience, session)
+		}
 		return err
 	})
 	if err == nil {
@@ -231,7 +246,7 @@ func (h handler) adminGet(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	item, err := scanAdmin(h.db.QueryRow(r.Context(), "SELECT "+adminColumns+" FROM job_opportunities j WHERE j.id=$1", id))
+	item, err := scanAdmin(h.db.QueryRow(r.Context(), "SELECT "+adminColumns+" FROM job_opportunities j WHERE j.id=$1 AND j.deleted_at IS NULL", id))
 	respond(w, http.StatusOK, item, err)
 }
 
@@ -246,7 +261,7 @@ func (h handler) adminList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows, err := h.db.Query(r.Context(), "SELECT "+adminColumns+` FROM job_opportunities j
-		WHERE ($1::bigint=0 OR j.id<$1) AND ($3 OR (`+publishedOpportunitySQL+`))
+		WHERE j.deleted_at IS NULL AND ($1::bigint=0 OR j.id<$1) AND ($3 OR (`+publishedOpportunitySQL+`))
 		ORDER BY j.id DESC LIMIT $2`, cursor, pageSize+1, canPublish)
 	var result page[adminOpportunity]
 	if err == nil {
@@ -333,4 +348,63 @@ func (h handler) delivered(w http.ResponseWriter, r *http.Request) {
 	session, _ := middlewares.Session(r.Context())
 	item, err := scanDelivered(h.db.QueryRow(r.Context(), selectDelivered+" AND d.job_id=$2", session.Id, id))
 	respond(w, http.StatusOK, item, err)
+}
+
+// Only return content, never audience configuration or applicant data.
+func (h handler) myPosts(w http.ResponseWriter, r *http.Request) {
+	cursor, ok := readCursor(w, r)
+	if !ok {
+		return
+	}
+	session, _ := middlewares.Session(r.Context())
+	rows, err := h.db.Query(r.Context(), "SELECT "+visibleColumns+` FROM job_opportunities j
+        WHERE j.deleted_at IS NULL AND j.creator_type=$1 AND j.creator_id=$2 AND ($3::bigint=0 OR j.id<$3)
+        ORDER BY j.id DESC LIMIT $4`, session.Type, session.Id, cursor, pageSize+1)
+	var result page[opportunity]
+	if err == nil {
+		result.Items, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (opportunity, error) {
+			var post opportunity
+			err := row.Scan(post.destinations()...)
+			return post, err
+		})
+		if len(result.Items) > pageSize {
+			result.Items = result.Items[:pageSize]
+			result.NextBefore = result.Items[pageSize-1].ID
+		}
+	}
+	respond(w, http.StatusOK, result, err)
+}
+
+func (h handler) deletePost(manageAll bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, ok := readPositive(w, r.PathValue("id"), "post ID")
+		if !ok {
+			return
+		}
+		ctx := r.Context()
+		session, _ := middlewares.Session(ctx)
+
+		remove := func(tx pgx.Tx) error {
+			tag, err := tx.Exec(ctx, `UPDATE job_opportunities SET deleted_at=clock_timestamp()
+            WHERE id=$1 AND deleted_at IS NULL AND ($2 OR (creator_type=$3 AND creator_id=$4))`, id, manageAll, session.Type, session.Id)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() == 0 {
+				return pgx.ErrNoRows
+			}
+			return access.Audit(ctx, tx, session, "job.deleted", map[string]any{"jobId": id})
+		}
+		var err error
+		if manageAll {
+			err = h.access.ChangeWithPermission(ctx, session, access.PublishJobs, remove)
+		} else {
+			err = pgx.BeginFunc(ctx, h.db, remove)
+		}
+		if err != nil {
+			respond(w, 0, nil, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
 }

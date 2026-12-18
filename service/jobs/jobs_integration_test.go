@@ -52,7 +52,7 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 				t.Errorf("clean job fixture: %v", err)
 			}
 		}
-		run("DELETE FROM access_audit WHERE action IN ('job.published', 'job.application_details.updated') AND (detail->>'jobId')::bigint=ANY($1::bigint[])", jobs)
+		run("DELETE FROM access_audit WHERE action IN ('job.published', 'job.application_details.updated', 'job.deleted') AND (detail->>'jobId')::bigint=ANY($1::bigint[])", jobs)
 		run("DELETE FROM job_opportunities WHERE id=ANY($1::bigint[])", jobs)
 		run("DELETE FROM form_verifications WHERE submission_id=$1", submissionID)
 		run("DELETE FROM form_submissions WHERE id=$1", submissionID)
@@ -801,4 +801,44 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 	if closedView := readView(applicationPath, "verified"); closedView.UpdatePending || closedView.Form == nil || closedView.Form.Version != 1 {
 		t.Fatalf("the deadline should leave the existing receipt and saved version readable: %+v", closedView)
 	}
+
+	exec("UPDATE job_opportunities SET deadline=NULL WHERE id=$1", job.ID)
+	check(request("DELETE", adminDetail, "applicant-viewer", ""), 403)
+	check(request("DELETE", adminDetail, "publisher", ""), 204)
+	check(request("GET", adminDetail, "publisher", ""), 404)
+	check(request("GET", userDetail, "verified", ""), 404)
+	check(request("PUT", applicationPath, "verified", ""), 404)
+	checkPending("verified", false)
+	if history := readHistory(historyPath, "approval"); history.AcceptsApplications || history.UpdatePending || len(history.Submissions) != 3 {
+		t.Fatal("deletion must preserve closed application history")
+	}
+
+	t.Run("create, publish and delete as owner or administrator", func(t *testing.T) {
+		sessions.claims["owner"] = types.CustomClaims{Id: publisher, Type: types.RoleUser}
+		const own = "/api/v1/my-posts"
+		draftPost := newJob(`{"kind":"post","description":"Private draft"}`)
+		path := fmt.Sprintf("%s/%d", own, draftPost.ID)
+		check(request("DELETE", path, "", ""), 401)
+		check(request("DELETE", path, "outsider", ""), 404)
+		if strings.Contains(request("GET", own, "outsider", "").Body.String(), "Private draft") || !strings.Contains(request("GET", own, "owner", "").Body.String(), "Private draft") {
+			t.Fatal("my posts should only show the creator's drafts")
+		}
+		check(request("DELETE", path, "owner", ""), 204)
+		check(request("DELETE", path, "owner", ""), 404)
+		check(request("PUT", fmt.Sprintf("%s/%d/draft", adminPath, draftPost.ID), "publisher", `{"revision":1}`), 404)
+		check(request("POST", adminPath, "publisher", `{"kind":"post","description":"Rollback example","audience":{"roleIds":[9223372036854775807]}}`), 400)
+		if strings.Contains(request("GET", own, "owner", "").Body.String(), "Rollback example") {
+			t.Fatal("failed publish left a draft")
+		}
+		post := readJob(request("POST", adminPath, "publisher", `{"kind":"post","description":"Direct","audience":{"verifiedUsers":true}}`), 201)
+		jobs = append(jobs, post.ID)
+		if post.PublishedAt == nil {
+			t.Fatal("expected immediate publication")
+		}
+		check(request("DELETE", fmt.Sprintf("%s/%d", own, post.ID), "owner", ""), 204)
+		other := newJob(`{"kind":"post","description":"Another author"}`)
+		exec("UPDATE job_opportunities SET creator_id=$2 WHERE id=$1", other.ID, outsider)
+		check(request("DELETE", fmt.Sprintf("%s/%d", own, other.ID), "owner", ""), 404)
+		check(request("DELETE", fmt.Sprintf("%s/%d", adminPath, other.ID), "publisher", ""), 204)
+	})
 }
