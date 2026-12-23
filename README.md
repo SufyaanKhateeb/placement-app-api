@@ -1,5 +1,7 @@
 # Placement App API
 
+See the [product plan and phased roadmap](docs/product/README.md) for proposed platform changes.
+
 The API uses Go 1.23.1 or later and managed PostgreSQL on Neon. The frontend uses `/api/v1`. See the [API contract and migration guide](docs/api-v1.md) for the canonical routes and the legacy comparison.
 
 ## Run locally with a separate database
