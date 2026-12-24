@@ -275,6 +275,9 @@ func publish(ctx context.Context, tx pgx.Tx, id int64, revision int, target audi
 		), notified AS (
 			INSERT INTO notifications (recipient_type, recipient_id, kind, target_id, revision)
 			SELECT 'user', user_id, 'job_delivered', job_id, 1 FROM delivered WHERE $4
+			  AND EXISTS (SELECT 1 FROM organization_memberships m
+			    WHERE m.account_type='user' AND m.account_id=delivered.user_id
+			      AND m.organization_id=active_organization_id() AND m.revoked_at IS NULL AND m.opportunity_alerts)
 			ON CONFLICT DO NOTHING
 		)
 		SELECT count(*) FROM delivered
