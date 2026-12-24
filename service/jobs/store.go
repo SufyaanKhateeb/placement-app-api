@@ -224,7 +224,7 @@ const placementVerifiedSQL = `(u.verified OR EXISTS (
 ))`
 
 const recipientIDsSQL = `
-	SELECT u.id AS user_id FROM app_user u
+	SELECT u.id AS user_id FROM workspace_users u
 	WHERE ` + placementVerifiedSQL + ` AND ($1 OR u.id IN (
 		SELECT account_id FROM access_assignments WHERE account_type='user' AND role_id=ANY($2::bigint[])
 		UNION ALL

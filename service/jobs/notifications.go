@@ -28,7 +28,7 @@ const InboxJobsSQL = `
 	FROM recipient_notifications n
 	JOIN job_deliveries d ON d.user_id=n.recipient_id AND d.job_id=n.target_id
 	JOIN job_opportunities j ON j.id=d.job_id
-	JOIN app_user u ON u.id=d.user_id
+	JOIN workspace_users u ON u.id=d.user_id
 	LEFT JOIN job_applications a ON a.user_id=d.user_id AND a.job_id=d.job_id
 	` + applicationFormJoins + `
 	WHERE n.recipient_type='user' AND NOT $4 AND ` + deliveredEligibilitySQL + `

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/SufyaanKhateeb/college-placement-app-api/service/workspace"
 	"io"
 	"log/slog"
 	"mime"
@@ -24,8 +25,8 @@ type handler struct {
 }
 
 func RegisterRoutes(mux *http.ServeMux, db *pgxpool.Pool, sessions types.AuthService, origin string) {
-	h := handler{store: store{db: db}, origin: origin}
-	accessStore := access.Store{DB: db}
+	h := handler{store: store{db: workspace.Pool(db)}, origin: origin}
+	accessStore := access.Store{DB: workspace.Pool(db)}
 	user := middlewares.Authenticate(sessions, accessStore.Resolve, "", access.BrowseForms)
 	admin := middlewares.Authenticate(sessions, accessStore.Resolve, "", access.ManageForms)
 	reviewer := middlewares.Authenticate(sessions, accessStore.Resolve, "", access.ReviewSubmissions)

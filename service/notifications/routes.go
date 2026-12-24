@@ -2,6 +2,7 @@ package notifications
 
 import (
 	"errors"
+	"github.com/SufyaanKhateeb/college-placement-app-api/service/workspace"
 	"net/http"
 	"strconv"
 	"time"
@@ -20,7 +21,7 @@ const path = "/api/v1/notifications"
 const pageSize = 30
 
 type inbox struct {
-	db     *pgxpool.Pool
+	db     workspace.Database
 	origin string
 }
 
@@ -34,8 +35,8 @@ type notification struct {
 }
 
 func RegisterRoutes(mux *http.ServeMux, db *pgxpool.Pool, auth types.AuthService, origin string) {
-	h := inbox{db: db, origin: origin}
-	session := middlewares.Authenticate(auth, (access.Store{DB: db}).Resolve, "")
+	h := inbox{db: workspace.Pool(db), origin: origin}
+	session := middlewares.Authenticate(auth, (access.Store{DB: workspace.Pool(db)}).Resolve, "")
 	mux.Handle("GET "+path, session(h.list))
 	mux.Handle("GET "+path+"/unread", session(h.unread))
 	mux.Handle("PATCH "+path+"/{id}/read", session(h.markRead))

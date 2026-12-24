@@ -22,7 +22,7 @@ func notifySubmitter(ctx context.Context, tx pgx.Tx, id int64, revision int, dec
 		INSERT INTO notifications (recipient_type, recipient_id, kind, target_id, revision)
 		SELECT 'user', s.user_id, $4, s.id, $5
 		FROM form_submissions s
-		JOIN access_accounts a ON a.user_id=s.user_id
+		JOIN workspace_accounts a ON a.user_id=s.user_id
 		JOIN forms f ON f.id=s.form_id AND NOT f.job_application AND f.published_version IS NOT NULL
 		WHERE s.id=$1 AND ARRAY(`+access.AccountPermissionsSQL("FALSE")+`) @> ARRAY[$2::text,$3::text]
 		ON CONFLICT DO NOTHING

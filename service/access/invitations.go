@@ -90,7 +90,7 @@ func (s Store) createInvitation(ctx context.Context, actor types.TokenInput, ema
 		_, err = tx.Exec(ctx, `
 			INSERT INTO admin_invitations (email, token_hash, inviter_type, inviter_id, expires_at, user_id)
 			VALUES ($1, $2, $3, $4, clock_timestamp() + interval '24 hours', $5)
-			ON CONFLICT (email) DO UPDATE SET token_hash = EXCLUDED.token_hash,
+			ON CONFLICT (organization_id,email) DO UPDATE SET token_hash = EXCLUDED.token_hash,
 				inviter_type = EXCLUDED.inviter_type, inviter_id = EXCLUDED.inviter_id,
 				expires_at = EXCLUDED.expires_at, user_id = EXCLUDED.user_id, accepted_at = NULL
 		`, email, hash[:], actor.Type, actor.Id, onboarded)
@@ -168,7 +168,7 @@ func (s Store) AcceptInvitation(ctx context.Context, hash []byte, recipient type
 		return ErrInvitationAccount
 	}
 	var email string
-	err = tx.QueryRow(ctx, "SELECT email FROM app_user WHERE id = $1 FOR UPDATE", recipient.Id).Scan(&email)
+	err = tx.QueryRow(ctx, "SELECT email FROM workspace_users WHERE id = $1 FOR UPDATE", recipient.Id).Scan(&email)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !strings.EqualFold(email, invite.Email)) {
 		return ErrInvitationAccount
 	}
@@ -208,7 +208,7 @@ func (s Store) promote(ctx context.Context, actor types.TokenInput, id int, emai
 			return err
 		}
 		var currentEmail string
-		if err := tx.QueryRow(ctx, "SELECT email FROM app_user WHERE id = $1 FOR UPDATE", id).Scan(&currentEmail); err != nil {
+		if err := tx.QueryRow(ctx, "SELECT email FROM workspace_users WHERE id = $1 FOR UPDATE", id).Scan(&currentEmail); err != nil {
 			return err
 		}
 		if currentEmail != email {

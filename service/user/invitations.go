@@ -2,6 +2,7 @@ package user
 
 import (
 	"context"
+	"github.com/SufyaanKhateeb/college-placement-app-api/service/workspace"
 
 	"github.com/SufyaanKhateeb/college-placement-app-api/service/access"
 	"github.com/SufyaanKhateeb/college-placement-app-api/service/auth"
@@ -11,7 +12,7 @@ import (
 
 func (s *Store) IsPromotedAdmin(ctx context.Context, id int) (bool, error) {
 	var admin bool
-	err := s.db.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM admin_memberships WHERE user_id = $1)", id).Scan(&admin)
+	err := workspace.Pool(s.db).QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM admin_memberships WHERE user_id = $1)", id).Scan(&admin)
 	return admin, err
 }
 

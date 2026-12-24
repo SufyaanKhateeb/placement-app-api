@@ -3,9 +3,9 @@ package access
 import (
 	"context"
 
+	"github.com/SufyaanKhateeb/college-placement-app-api/service/workspace"
 	"github.com/SufyaanKhateeb/college-placement-app-api/types"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
@@ -23,7 +23,7 @@ const (
 )
 
 type Store struct {
-	DB *pgxpool.Pool
+	DB workspace.Database
 }
 
 // A cast to an approval role never bypasses the catalog's approval-safe policy.
@@ -50,7 +50,7 @@ func resolvePermissions(ctx context.Context, db rowReader, account types.TokenIn
 	var permissions []string
 	err := db.QueryRow(ctx, `
 		SELECT ARRAY(`+AccountPermissionsSQL("$3")+` ORDER BY 1)
-		FROM access_accounts a WHERE a.account_type = $1 AND a.account_id = $2
+		FROM workspace_accounts a WHERE a.account_type = $1 AND a.account_id = $2
 		  AND (NOT $3 OR EXISTS (SELECT 1 FROM admin_memberships WHERE user_id = a.user_id))
 	`, account.Type, account.Id, account.Type == types.RoleUser && account.AdminMode).Scan(&permissions)
 	return permissions, err
@@ -83,7 +83,7 @@ func AccountPermissionsSQL(adminMode string) string {
 func PermissionRecipientsSQL(permission string) string {
 	return `
 		SELECT a.account_type, a.account_id
-		FROM access_accounts a
+		FROM workspace_accounts a
 		LEFT JOIN admin_memberships membership ON membership.user_id = a.user_id
 		WHERE ` + permission + ` IN (` + AccountPermissionsSQL("(membership.user_id IS NOT NULL)") + `)
 	`

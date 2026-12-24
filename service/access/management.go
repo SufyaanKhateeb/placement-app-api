@@ -146,9 +146,9 @@ func (s Store) accounts(ctx context.Context, search string) ([]account, error) {
 		SELECT kind, id, name, email, is_admin
 		FROM (
 			SELECT 'user' AS kind, id, concat_ws(' ', firstname, lastname) AS name, email,
-				EXISTS (SELECT 1 FROM admin_memberships WHERE user_id = id) AS is_admin FROM app_user
+				EXISTS (SELECT 1 FROM admin_memberships WHERE user_id = id) AS is_admin FROM workspace_users
 			UNION ALL
-			SELECT 'admin', id, concat_ws(' ', firstname, lastname), email, TRUE FROM admin_user
+			SELECT 'admin', id, concat_ws(' ', firstname, lastname), email, TRUE FROM workspace_admins
 		) a
 		WHERE strpos(lower(email), lower($1)) > 0 OR strpos(lower(name), lower($1)) > 0
 		ORDER BY lower(name), kind, id LIMIT 40
@@ -187,8 +187,8 @@ func (s Store) auditEntries(ctx context.Context, before *int64) ([]auditEntry, e
 			COALESCE(admin.firstname || ' ' || admin.lastname, member.firstname || ' ' || member.lastname),
 			event.action, event.detail
 		FROM access_audit event
-		LEFT JOIN admin_user admin ON event.actor_type = 'admin' AND admin.id = event.actor_id
-		LEFT JOIN app_user member ON event.actor_type = 'user' AND member.id = event.actor_id
+		LEFT JOIN workspace_admins admin ON event.actor_type = 'admin' AND admin.id = event.actor_id
+		LEFT JOIN workspace_users member ON event.actor_type = 'user' AND member.id = event.actor_id
 		WHERE $1::bigint IS NULL OR event.id < $1 ORDER BY event.id DESC LIMIT 50
 	`, before)
 	if err != nil {
@@ -287,7 +287,7 @@ func changeRole(ctx context.Context, tx pgx.Tx, actor types.TokenInput, id int64
 	if id == 0 {
 		err = tx.QueryRow(ctx, `
 			INSERT INTO access_roles (key, name, approval_eligible) VALUES ($1, $2, $3)
-			ON CONFLICT (key) DO NOTHING RETURNING id
+			ON CONFLICT (organization_id,key) DO NOTHING RETURNING id
 		`, input.Key, input.Name, input.ApprovalEligible).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return 0, errInvalidRole
@@ -319,7 +319,7 @@ func changeAssignment(ctx context.Context, tx pgx.Tx, actor types.TokenInput, ki
 	var promoted, bootstrapOnly bool
 	if err := tx.QueryRow(ctx, `
 		SELECT r.key, EXISTS (SELECT 1 FROM admin_memberships WHERE user_id = a.user_id), r.bootstrap_only
-		FROM access_roles r CROSS JOIN access_accounts a
+		FROM access_roles r CROSS JOIN workspace_accounts a
 		WHERE r.id = $1 AND a.account_type = $2 AND a.account_id = $3
 	`, roleID, kind, id).Scan(&key, &promoted, &bootstrapOnly); err != nil {
 		return err

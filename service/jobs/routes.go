@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/SufyaanKhateeb/college-placement-app-api/service/workspace"
 	"io"
 	"log/slog"
 	"mime"
@@ -23,21 +24,27 @@ import (
 const adminPath = "/api/v1/admin/jobs"
 
 type handler struct {
-	db      *pgxpool.Pool
+	db      workspace.Database
 	access  access.Store
 	origin  string
 	sources []string
 }
 
+func (h handler) availableSources(r *http.Request) []string {
+	if workspace.ID(r.Context()) != workspace.Legacy {
+		return []string{}
+	}
+	return h.sources
+}
 func RegisterRoutes(mux *http.ServeMux, db *pgxpool.Pool, auth types.AuthService, origin string, sources []string) {
-	h := handler{db: db, access: access.Store{DB: db}, origin: origin, sources: sources}
+	h := handler{db: workspace.Pool(db), access: access.Store{DB: workspace.Pool(db)}, origin: origin, sources: sources}
 	admin := middlewares.Authenticate(auth, h.access.Resolve, types.RoleAdmin, access.PublishJobs)
 	adminSession := middlewares.Authenticate(auth, h.access.Resolve, types.RoleAdmin)
 	applicantViewer := middlewares.Authenticate(auth, h.access.Resolve, types.RoleAdmin, access.ViewApplicants)
 	user := middlewares.Authenticate(auth, h.access.Resolve, types.RoleUser)
 
 	mux.Handle("GET "+adminPath+"/academic-sources", admin(func(w http.ResponseWriter, r *http.Request) {
-		utils.WriteJson(w, http.StatusOK, h.sources)
+		utils.WriteJson(w, http.StatusOK, h.availableSources(r))
 	}))
 	mux.Handle("GET "+adminPath, adminSession(h.adminList))
 	mux.Handle("GET "+adminPath+"/{id}", admin(h.adminGet))
@@ -155,7 +162,7 @@ func (h handler) create(w http.ResponseWriter, r *http.Request) {
 	if !readInput(w, r, &input) {
 		return
 	}
-	if err := input.normalize(h.sources); err != nil {
+	if err := input.normalize(h.availableSources(r)); err != nil {
 		utils.WriteJsonError(w, http.StatusBadRequest, err)
 		return
 	}
@@ -193,7 +200,7 @@ func (h handler) update(w http.ResponseWriter, r *http.Request) {
 	if !readInput(w, r, &input) || !validRevision(w, input.Revision) {
 		return
 	}
-	if err := input.draft.normalize(h.sources); err != nil {
+	if err := input.draft.normalize(h.availableSources(r)); err != nil {
 		utils.WriteJsonError(w, http.StatusBadRequest, err)
 		return
 	}

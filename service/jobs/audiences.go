@@ -123,7 +123,7 @@ func (h handler) matches(w http.ResponseWriter, r *http.Request) {
 	err := h.db.QueryRow(ctx, `
 		WITH matches AS (
 		    SELECT DISTINCT u.id, u.firstname, u.lastname, u.email, `+placementVerifiedSQL+` AS verified
-		    FROM app_user u`+academicJoin+`WHERE `+condition+`
+		    FROM workspace_users u`+academicJoin+`WHERE `+condition+`
 		)
 		SELECT count(*), COALESCE((SELECT jsonb_agg(page) FROM (
 		    SELECT * FROM matches ORDER BY id LIMIT 25 OFFSET `+p.bind(input.Page*25)+`
@@ -159,6 +159,6 @@ func (a audience) recipients(ctx context.Context, db queryer, extra ...any) (str
 		}
 		parts = append(parts, part)
 	}
-	sql := recipientIDsSQL + " UNION SELECT u.id FROM app_user u" + academicJoin + "WHERE " + placementVerifiedSQL + " AND (" + strings.Join(parts, " OR ") + ")"
+	sql := recipientIDsSQL + " UNION SELECT u.id FROM workspace_users u" + academicJoin + "WHERE " + placementVerifiedSQL + " AND (" + strings.Join(parts, " OR ") + ")"
 	return sql, p.args, saved, nil
 }

@@ -32,7 +32,7 @@ const eligibilitySQL = `CASE
 
 const deliveredJoins = ` FROM job_deliveries d
 	JOIN job_opportunities j ON j.id=d.job_id
-	JOIN app_user u ON u.id=d.user_id
+	JOIN workspace_users u ON u.id=d.user_id
 	LEFT JOIN synced_student_records s ON s.source=j.academic_source AND s.user_id=d.user_id
  LEFT JOIN job_applications a ON a.user_id=d.user_id AND a.job_id=d.job_id`
 const deliveredEligibilitySQL = `j.deleted_at IS NULL AND j.published_at IS NOT NULL AND ` + placementVerifiedSQL
@@ -330,7 +330,7 @@ func (h handler) applicants(w http.ResponseWriter, r *http.Request) {
 
 	rows, err := h.db.Query(ctx, `
 		SELECT a.id, a.user_id, u.firstname, u.lastname, u.email, a.applied_at, a.form_self_reported, a.answers IS NOT NULL
-		FROM job_applications a JOIN app_user u ON u.id=a.user_id
+		FROM job_applications a JOIN workspace_users u ON u.id=a.user_id
 		WHERE a.job_id=$1 AND ($2::bigint=0 OR a.id<$2)
 		  AND ($4='' OR strpos(lower(u.firstname || ' ' || u.lastname), lower($4))>0
 		      OR strpos(lower(u.email), lower($4))>0)
@@ -367,7 +367,7 @@ func (h handler) applicantAnswers(w http.ResponseWriter, r *http.Request) {
 		SELECT a.applied_at, a.answers, v.form_id, v.version, v.definition,
 		    u.firstname, u.lastname, u.email, j.title, j.company
 		FROM job_applications a
-		JOIN app_user u ON u.id=a.user_id
+		JOIN workspace_users u ON u.id=a.user_id
 		JOIN job_opportunities j ON j.id=a.job_id
 		JOIN form_versions v ON v.form_id=a.form_id AND v.version=a.form_version
 		WHERE a.job_id=$1 AND a.id=$2 AND `+publishedOpportunitySQL, jobID, applicantID).

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"github.com/SufyaanKhateeb/college-placement-app-api/service/workspace"
 	"log/slog"
 	"net/http"
 	"os"
@@ -31,7 +32,7 @@ func newHandler(db *pgxpool.Pool, frontendOrigin string, syncSettings studentsyn
 	jobs.RegisterRoutes(mux, db, authService, frontendOrigin, syncSettings.SourceIDs())
 	notifications.RegisterRoutes(mux, db, authService, frontendOrigin)
 	syncSettings.RegisterRoutes(mux, db, authService, frontendOrigin)
-	accessStore := access.Store{DB: db}
+	accessStore := access.Store{DB: workspace.Pool(db)}
 	users := user.NewHandler(userService, authService)
 	users.Store = userStore
 	users.EmailCodeMailer = emailCodeMailer
@@ -41,11 +42,11 @@ func newHandler(db *pgxpool.Pool, frontendOrigin string, syncSettings studentsyn
 	return cors.Handler(cors.Options{
 		AllowedOrigins:   []string{frontendOrigin},
 		AllowedMethods:   []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
-		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-CSRF-Token"},
+		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-CSRF-Token", workspace.Header},
 		ExposedHeaders:   []string{"Link", "Location"},
 		AllowCredentials: true,
 		MaxAge:           300,
-	})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	})(workspace.Select(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1" || strings.HasPrefix(r.URL.Path, "/api/v1/") {
 			if handler, pattern := mux.Handler(r); pattern == "" {
 				handler.ServeHTTP(&routerErrorWriter{ResponseWriter: w}, r)
@@ -53,7 +54,7 @@ func newHandler(db *pgxpool.Pool, frontendOrigin string, syncSettings studentsyn
 			}
 		}
 		mux.ServeHTTP(w, r)
-	}))
+	})))
 }
 
 // Convert ServeMux's unmatched-route errors while retaining its Allow header

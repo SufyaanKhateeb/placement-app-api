@@ -3,6 +3,8 @@ package user
 import (
 	"context"
 	"errors"
+	"github.com/SufyaanKhateeb/college-placement-app-api/service/workspace"
+	"github.com/jackc/pgx/v5"
 	"net/http"
 	"net/mail"
 	"regexp"
@@ -44,6 +46,14 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux, prefix string, resolve midd
 		h.registerInvitationRoutes(mux, prefix, authenticate, frontendOrigin)
 		h.registerEmailVerificationRoutes(mux, prefix, frontendOrigin)
 	}
+	// Only identity endpoints remain available after a membership is revoked.
+	authenticate = middlewares.Authenticate(h.AuthService, func(ctx context.Context, session types.TokenInput) ([]string, error) {
+		permissions, err := resolve(ctx, session)
+		if errors.Is(err, pgx.ErrNoRows) && !session.AdminMode {
+			return []string{}, nil
+		}
+		return permissions, err
+	}, "")
 	mux.Handle("POST "+prefix+"/refresh", authenticate(h.profile))
 	mux.Handle("POST "+prefix+"/logout", authenticate(h.logout))
 	mux.Handle("GET "+prefix+"/users/me", authenticate(h.profile))
@@ -82,7 +92,7 @@ func (h *Handler) profile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		profile.Id, profile.FirstName, profile.LastName, profile.Email = user.Id, user.FirstName, user.LastName, user.Email
-		profile.Verified = user.Verified
+		profile.Verified = user.Verified && workspace.ID(r.Context()) == workspace.Legacy
 	}
 	utils.WriteJson(w, http.StatusOK, profile)
 }

@@ -78,6 +78,10 @@ func Authenticate(auth types.AuthService, resolve ResolvePermissions, accountTyp
 				return
 			}
 			permissions, err := resolve(r.Context(), session)
+			if errors.Is(err, pgx.ErrNoRows) && session.AdminMode && accountType != types.RoleAdmin {
+				session.AdminMode = false
+				permissions, err = resolve(r.Context(), session)
+			}
 			if errors.Is(err, pgx.ErrNoRows) {
 				utils.WriteJsonError(w, http.StatusUnauthorized, errAuthenticationRequired)
 				return

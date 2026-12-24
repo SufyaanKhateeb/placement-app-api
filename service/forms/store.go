@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 
+	"github.com/SufyaanKhateeb/college-placement-app-api/service/workspace"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 var errConflict = errors.New("this form changed; review the latest draft before continuing")
@@ -38,7 +38,7 @@ type PublishedForm struct {
 }
 
 type store struct {
-	db *pgxpool.Pool
+	db workspace.Database
 }
 
 func (s store) list(ctx context.Context, admin bool, userID *int, browseRestricted bool) ([]Summary, error) {

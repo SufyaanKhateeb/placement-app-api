@@ -202,7 +202,7 @@ func (s store) listReviews(ctx context.Context, before *int64, search, status st
                concat_ws(' ', u.firstname, u.lastname), u.email
         FROM form_submissions s
         JOIN form_versions v ON v.form_id = s.form_id AND v.version = s.form_version
-        JOIN app_user u ON u.id = s.user_id
+        JOIN workspace_users u ON u.id = s.user_id
         WHERE ($1::bigint IS NULL OR s.id < $1)
           AND ($2::text = '' OR s.status = $2)
           AND ($3::text = ''
@@ -238,7 +238,7 @@ func (s store) getReview(ctx context.Context, id int64) (reviewDetail, error) {
                concat_ws(' ', u.firstname, u.lastname), u.email
         FROM form_submissions s
         JOIN form_versions v ON v.form_id = s.form_id AND v.version = s.form_version
-        JOIN app_user u ON u.id = s.user_id
+        JOIN workspace_users u ON u.id = s.user_id
         WHERE s.id = $1
     `, id).Scan(&result.ID, &result.Version, &result.Revision, &result.Status, &result.SubmittedAt,
 		&result.Definition, &result.Values, &feedback, &result.UserName, &result.UserEmail)
