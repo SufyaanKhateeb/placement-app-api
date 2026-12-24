@@ -76,6 +76,7 @@ func RegisterRoutes(mux *http.ServeMux, db *pgxpool.Pool, auth types.AuthService
 	mux.Handle("PUT "+adminPath+"/{id}/publication", admin(h.write(h.publish)))
 	mux.Handle("PUT "+adminPath+"/{id}/application-details", admin(h.write(h.updateApplicationDetails)))
 	h.registerFeed(mux, auth)
+	mux.Handle("GET /api/v1/post-media/{id}", middlewares.Authenticate(auth, h.access.Resolve, "")(h.serveMedia))
 	mux.Handle("GET /api/v1/jobs", user(h.feed))
 	mux.Handle("GET /api/v1/jobs/application-updates", user(h.pendingApplicationUpdates))
 	mux.Handle("GET /api/v1/jobs/{id}", user(h.delivered))
@@ -154,7 +155,7 @@ func respond(w http.ResponseWriter, status int, value any, err error) {
 		utils.WriteAPIError(w, http.StatusConflict, "no_application_update", err, nil)
 	case errors.As(err, &invalid):
 		utils.WriteAPIError(w, http.StatusUnprocessableEntity, "invalid_answers", invalid, invalid)
-	case errors.Is(err, errInvalidAudience), errors.Is(err, errIncompleteDraft), errors.Is(err, errInvalidApplicationForm):
+	case errors.Is(err, errInvalidMedia), errors.Is(err, errInvalidAudience), errors.Is(err, errIncompleteDraft), errors.Is(err, errInvalidApplicationForm):
 		utils.WriteJsonError(w, http.StatusBadRequest, err)
 	default:
 		var databaseError interface{ SQLState() string }
@@ -170,7 +171,11 @@ func (h handler) create(w http.ResponseWriter, r *http.Request) {
 		draft
 		Audience *audience `json:"audience"`
 	}
-	if !readInput(w, r, &input) {
+	if !readInputWithLimit(w, r, &input, 12<<20) {
+		return
+	}
+	if err := validateAttachments(input.Attachments); err != nil {
+		respond(w, 0, nil, err)
 		return
 	}
 	if err := input.normalize(h.availableSources(r)); err != nil {
@@ -188,6 +193,9 @@ func (h handler) create(w http.ResponseWriter, r *http.Request) {
 	err := h.access.ChangeWithPermission(r.Context(), session, access.PublishJobs, func(tx pgx.Tx) error {
 		var err error
 		result, err = createDraft(r.Context(), tx, input.draft, session)
+		if err == nil {
+			err = storeAttachments(r.Context(), tx, &result, input.Attachments)
+		}
 		if err == nil && input.Audience != nil {
 			result, err = publish(r.Context(), tx, result.ID, result.Revision, *input.Audience, session)
 		}
@@ -208,7 +216,11 @@ func (h handler) update(w http.ResponseWriter, r *http.Request) {
 		Revision int `json:"revision"`
 		draft
 	}
-	if !readInput(w, r, &input) || !validRevision(w, input.Revision) {
+	if !readInputWithLimit(w, r, &input, 12<<20) || !validRevision(w, input.Revision) {
+		return
+	}
+	if err := validateAttachments(input.Attachments); err != nil {
+		respond(w, 0, nil, err)
 		return
 	}
 	if err := input.draft.normalize(h.availableSources(r)); err != nil {
@@ -220,6 +232,9 @@ func (h handler) update(w http.ResponseWriter, r *http.Request) {
 	err := h.access.ChangeWithPermission(r.Context(), session, access.PublishJobs, func(tx pgx.Tx) error {
 		var err error
 		result, err = updateDraft(r.Context(), tx, id, input.Revision, input.draft)
+		if err == nil {
+			err = storeAttachments(r.Context(), tx, &result, input.Attachments)
+		}
 		return err
 	})
 	respond(w, http.StatusOK, result, err)
@@ -410,6 +425,9 @@ func (h handler) deletePost(manageAll bool) http.HandlerFunc {
 			}
 			if tag.RowsAffected() == 0 {
 				return pgx.ErrNoRows
+			}
+			if _, err := tx.Exec(ctx, "DELETE FROM post_media WHERE job_id=$1", id); err != nil {
+				return err
 			}
 			return access.Audit(ctx, tx, session, "job.deleted", map[string]any{"jobId": id})
 		}

@@ -30,19 +30,20 @@ var (
 )
 
 type draft struct {
-	AcademicSource   string     `json:"academicSource,omitempty"`
-	MinimumCGPA      *float64   `json:"minimumCgpa,omitempty"`
-	GradingScale     *float64   `json:"gradingScale,omitempty"`
-	NoActiveBacklogs bool       `json:"noActiveBacklogs,omitempty"`
-	Kind             string     `json:"kind"`
-	Location         string     `json:"location"`
-	Company          string     `json:"company"`
-	SourceDomain     string     `json:"sourceDomain,omitempty"`
-	Title            string     `json:"title"`
-	Description      string     `json:"description"`
-	Requirements     string     `json:"requirements"`
-	Deadline         *time.Time `json:"deadline,omitempty"`
-	Contact          string     `json:"contact"`
+	Attachments      []attachment `json:"attachments,omitempty"`
+	AcademicSource   string       `json:"academicSource,omitempty"`
+	MinimumCGPA      *float64     `json:"minimumCgpa,omitempty"`
+	GradingScale     *float64     `json:"gradingScale,omitempty"`
+	NoActiveBacklogs bool         `json:"noActiveBacklogs,omitempty"`
+	Kind             string       `json:"kind"`
+	Location         string       `json:"location"`
+	Company          string       `json:"company"`
+	SourceDomain     string       `json:"sourceDomain,omitempty"`
+	Title            string       `json:"title"`
+	Description      string       `json:"description"`
+	Requirements     string       `json:"requirements"`
+	Deadline         *time.Time   `json:"deadline,omitempty"`
+	Contact          string       `json:"contact"`
 	applicationDetails
 }
 
@@ -141,7 +142,9 @@ type page[T any] struct {
 
 const visibleColumns = `j.id, j.company, j.title, j.description, j.requirements, j.deadline,
 	j.contact, j.employer_url, j.application_instructions, COALESCE(j.application_form_id,0), COALESCE(j.application_form_version,0),
-	j.published_at, j.post_kind, j.location, j.source_domain, j.academic_source, j.minimum_cgpa, j.grading_scale, j.no_active_backlogs`
+	j.published_at, j.post_kind, j.location, j.source_domain, j.academic_source, j.minimum_cgpa, j.grading_scale, j.no_active_backlogs,
+    (SELECT COALESCE(jsonb_agg(pm.metadata ORDER BY pm.position),'[]'::jsonb) FROM post_media pm
+     WHERE pm.organization_id=j.organization_id AND pm.job_id=j.id)`
 const adminColumns = visibleColumns + `, j.revision, j.created_at, j.publisher_type, j.publisher_id,
 	j.verified_audience, j.audience_role_ids, j.recipient_count, j.application_revision, j.saved_snapshot`
 
@@ -162,7 +165,7 @@ func scanDelivered(row pgx.Row) (deliveredOpportunity, error) {
 func (j *opportunity) destinations() []any {
 	return []any{&j.ID, &j.Company, &j.Title, &j.Description, &j.Requirements,
 		&j.Deadline, &j.Contact, &j.EmployerURL, &j.ApplicationInstructions, &j.ApplicationFormID, &j.ApplicationFormVersion,
-		&j.PublishedAt, &j.Kind, &j.Location, &j.SourceDomain, &j.AcademicSource, &j.MinimumCGPA, &j.GradingScale, &j.NoActiveBacklogs}
+		&j.PublishedAt, &j.Kind, &j.Location, &j.SourceDomain, &j.AcademicSource, &j.MinimumCGPA, &j.GradingScale, &j.NoActiveBacklogs, &j.Attachments}
 }
 
 func scanAdmin(row pgx.Row) (adminOpportunity, error) {

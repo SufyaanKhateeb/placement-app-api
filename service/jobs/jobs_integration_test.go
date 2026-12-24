@@ -897,4 +897,21 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 		saved("reader", 0)
 		check(request("GET", path, "publisher", ""), 404)
 	})
+	t.Run("private media follows its post", func(t *testing.T) {
+		account("media-reader", true, false)
+		post := newJob(`{"kind":"post","description":"Office hours","attachments":[{"type":"application/pdf","name":"schedule.pdf","download":true,"data":"JVBERi0xLjQKJSVFT0YK"}]}`)
+		if len(post.Attachments) != 1 || post.Attachments[0].ID == "" || post.Attachments[0].Data != nil {
+			t.Fatal("draft missing private attachment metadata")
+		}
+		url := "/api/v1/post-media/" + post.Attachments[0].ID
+		check(request("GET", url, "", ""), 401)
+		check(request("GET", url, "publisher", ""), 200)
+		check(request("GET", url, "media-reader", ""), 404)
+		path := fmt.Sprintf("%s/%d", adminPath, post.ID)
+		check(request("PUT", path+"/publication", "publisher", `{"revision":1,"audience":{"verifiedUsers":true}}`), 200)
+		check(request("GET", url, "outsider", ""), 404)
+		check(request("GET", url, "media-reader", ""), 200)
+		check(request("DELETE", path, "publisher", ""), 204)
+		check(request("GET", url, "media-reader", ""), 404)
+	})
 }
