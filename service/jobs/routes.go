@@ -42,6 +42,8 @@ func RegisterRoutes(mux *http.ServeMux, db *pgxpool.Pool, auth types.AuthService
 	adminSession := middlewares.Authenticate(auth, h.access.Resolve, types.RoleAdmin)
 	applicantViewer := middlewares.Authenticate(auth, h.access.Resolve, types.RoleAdmin, access.ViewApplicants)
 	user := middlewares.Authenticate(auth, h.access.Resolve, types.RoleUser)
+	mux.Handle("GET /api/v1/activity/preferences", user(h.privacy))
+	mux.Handle("PUT /api/v1/activity/preferences", user(h.write(h.privacy)))
 
 	mux.Handle("GET "+adminPath+"/academic-sources", admin(func(w http.ResponseWriter, r *http.Request) {
 		utils.WriteJson(w, http.StatusOK, h.availableSources(r))
