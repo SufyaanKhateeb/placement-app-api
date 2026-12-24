@@ -856,4 +856,45 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 		check(request("DELETE", fmt.Sprintf("%s/%d", own, other.ID), "owner", ""), 404)
 		check(request("DELETE", fmt.Sprintf("%s/%d", adminPath, other.ID), "publisher", ""), 204)
 	})
+	t.Run("feed visibility and private bookmarks", func(t *testing.T) {
+		account("reader", true, false)
+		post := readJob(request("POST", adminPath, "publisher", `{"kind":"post","description":"Feed example","audience":{"verifiedUsers":true}}`), 201)
+		jobs = append(jobs, post.ID)
+		path := fmt.Sprintf("%s/%d", feedPath, post.ID)
+		check(request("GET", feedPath, "", ""), 401)
+		check(request("GET", feedPath, "applicant-viewer", ""), 403)
+		check(request("GET", feedPath+"?before=123", "reader", ""), 400)
+		check(request("GET", path, "outsider", ""), 404)
+		check(request("PUT", path+"/bookmark", "outsider", ""), 404)
+		exec("INSERT INTO access_role_permissions VALUES ($1,'feed.staff.view')", publisherRole)
+		check(request("GET", path, "publisher", ""), 200)
+		draft := newJob("{}")
+		check(request("GET", fmt.Sprintf("%s/%d", feedPath, draft.ID), "publisher", ""), 404)
+		saved := func(who string, expected int) {
+			t.Helper()
+			response := request("GET", feedPath+"?view=saved", who, "")
+			check(response, 200)
+			var page feedPage
+			if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil || len(page.Items) != expected ||
+				expected == 1 && (!page.Items[0].Saved || page.Items[0].ID != post.ID || page.Items[0].RecipientCount != nil) {
+				t.Fatalf("unexpected saved content for %s: %s", who, response.Body)
+			}
+		}
+		for i := 0; i < 2; i++ {
+			check(request("PUT", path+"/bookmark", "reader", ""), 204)
+		}
+		saved("reader", 1)
+		saved("publisher", 0)
+		if strings.Contains(request("GET", feedPath+"?view=jobs", "reader", "").Body.String(), "Feed example") {
+			t.Fatal("announcement in job view")
+		}
+		for i := 0; i < 2; i++ {
+			check(request("DELETE", path+"/bookmark", "reader", ""), 204)
+		}
+		saved("reader", 0)
+		check(request("PUT", path+"/bookmark", "reader", ""), 204)
+		check(request("DELETE", fmt.Sprintf("%s/%d", adminPath, post.ID), "publisher", ""), 204)
+		saved("reader", 0)
+		check(request("GET", path, "publisher", ""), 404)
+	})
 }

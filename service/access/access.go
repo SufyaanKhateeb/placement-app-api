@@ -19,6 +19,7 @@ const (
 	PromoteAdmins     = "admins.promote"
 	PublishJobs       = "jobs.publish"
 	ViewApplicants    = "jobs.applicants.view"
+	ViewStaffFeed     = "feed.staff.view"
 	SyncStudents      = "students.sync"
 )
 

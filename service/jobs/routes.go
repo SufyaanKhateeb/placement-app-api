@@ -75,6 +75,7 @@ func RegisterRoutes(mux *http.ServeMux, db *pgxpool.Pool, auth types.AuthService
 	mux.Handle("PUT "+adminPath+"/{id}/draft", admin(h.write(h.update)))
 	mux.Handle("PUT "+adminPath+"/{id}/publication", admin(h.write(h.publish)))
 	mux.Handle("PUT "+adminPath+"/{id}/application-details", admin(h.write(h.updateApplicationDetails)))
+	h.registerFeed(mux, auth)
 	mux.Handle("GET /api/v1/jobs", user(h.feed))
 	mux.Handle("GET /api/v1/jobs/application-updates", user(h.pendingApplicationUpdates))
 	mux.Handle("GET /api/v1/jobs/{id}", user(h.delivered))
