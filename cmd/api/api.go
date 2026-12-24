@@ -15,6 +15,7 @@ import (
 	"github.com/SufyaanKhateeb/college-placement-app-api/service/forms"
 	"github.com/SufyaanKhateeb/college-placement-app-api/service/jobs"
 	"github.com/SufyaanKhateeb/college-placement-app-api/service/notifications"
+	"github.com/SufyaanKhateeb/college-placement-app-api/service/organizations"
 	"github.com/SufyaanKhateeb/college-placement-app-api/service/studentsync"
 	"github.com/SufyaanKhateeb/college-placement-app-api/service/user"
 	"github.com/SufyaanKhateeb/college-placement-app-api/utils"
@@ -31,6 +32,7 @@ func newHandler(db *pgxpool.Pool, frontendOrigin string, syncSettings studentsyn
 	authService := &auth.AuthService{}
 	jobs.RegisterRoutes(mux, db, authService, frontendOrigin, syncSettings.SourceIDs())
 	notifications.RegisterRoutes(mux, db, authService, frontendOrigin)
+	organizations.RegisterRoutes(mux, db, authService, frontendOrigin)
 	syncSettings.RegisterRoutes(mux, db, authService, frontendOrigin)
 	accessStore := access.Store{DB: workspace.Pool(db)}
 	users := user.NewHandler(userService, authService)
