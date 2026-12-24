@@ -204,7 +204,7 @@ func (h handler) apply(w http.ResponseWriter, r *http.Request) {
 		var appliedAt *time.Time
 		err := tx.QueryRow(ctx, "SELECT "+eligibilitySQL+", "+acceptsApplicationsSQL+", statement_timestamp(), j.application_form_id, j.application_form_version, "+
 			"a.applied_at, COALESCE(a.form_self_reported, false)"+deliveredJobs+
-			" AND d.job_id=$2 FOR SHARE OF j FOR KEY SHARE OF d", session.Id, id).
+			" AND d.job_id=$2 AND j.employer_url='' FOR SHARE OF j FOR KEY SHARE OF d", session.Id, id).
 			Scan(&blocked, &accepts, &receivedAt, &formID, &formVersion, &appliedAt, &result.FormSelfReported)
 		if err != nil {
 			return err

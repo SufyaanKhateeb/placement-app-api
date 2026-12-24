@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"net/url"
 	"strings"
 	"unicode/utf8"
 
@@ -16,6 +17,7 @@ import (
 )
 
 type applicationDetails struct {
+	EmployerURL             string `json:"employerUrl,omitempty"`
 	ApplicationInstructions string `json:"applicationInstructions"`
 	ApplicationFormID       int64  `json:"applicationFormId,omitempty"`
 	ApplicationFormVersion  int    `json:"applicationFormVersion,omitempty"`
@@ -25,6 +27,13 @@ var errApplicationDetailsChanged = errors.New("application details changed. Relo
 var errInvalidApplicationForm = errors.New("select a published job application form")
 
 func (d *applicationDetails) normalize() error {
+	d.EmployerURL = strings.TrimSpace(d.EmployerURL)
+	if d.EmployerURL != "" {
+		u, err := url.Parse(d.EmployerURL)
+		if err != nil || u.Hostname() == "" || u.User != nil || !strings.HasPrefix(d.EmployerURL, "https://") || len(d.EmployerURL) > 2048 || d.ApplicationFormID != 0 {
+			return errors.New("use an HTTPS employer link without a placement form")
+		}
+	}
 	d.ApplicationInstructions = strings.TrimSpace(d.ApplicationInstructions)
 	if utf8.RuneCountInString(d.ApplicationInstructions) > 5000 || strings.ContainsRune(d.ApplicationInstructions, 0) {
 		return errors.New("application notes exceed their character limit or contain an invalid character")
@@ -73,6 +82,9 @@ func (h handler) updateApplicationDetails(w http.ResponseWriter, r *http.Request
 		}
 		if current.PublishedAt == nil || current.Kind != "job" {
 			return pgx.ErrNoRows
+		}
+		if current.EmployerURL != input.EmployerURL {
+			return errApplicationDetailsChanged
 		}
 		if current.applicationDetails == input.applicationDetails {
 			result = current
