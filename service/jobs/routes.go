@@ -42,6 +42,7 @@ func RegisterRoutes(mux *http.ServeMux, db *pgxpool.Pool, auth types.AuthService
 	adminSession := middlewares.Authenticate(auth, h.access.Resolve, types.RoleAdmin)
 	applicantViewer := middlewares.Authenticate(auth, h.access.Resolve, types.RoleAdmin, access.ViewApplicants)
 	user := middlewares.Authenticate(auth, h.access.Resolve, types.RoleUser)
+	mux.Handle("POST /api/v1/activity", user(h.write(h.observe)))
 	mux.Handle("GET /api/v1/activity/preferences", user(h.privacy))
 	mux.Handle("PUT /api/v1/activity/preferences", user(h.write(h.privacy)))
 
