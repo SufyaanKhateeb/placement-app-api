@@ -9,6 +9,7 @@ require (
 	github.com/golang-migrate/migrate/v4 v4.18.1
 	github.com/jackc/pgx/v5 v5.7.1
 	github.com/lpernett/godotenv v0.0.0-20230527005122-0de1d4c5ef5e
+	github.com/yuin/goldmark v1.7.13
 	golang.org/x/crypto v0.36.0
 	golang.org/x/oauth2 v0.30.0
 )
