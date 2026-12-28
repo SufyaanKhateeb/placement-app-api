@@ -39,6 +39,7 @@ func (h handler) availableSources(r *http.Request) []string {
 func RegisterRoutes(mux *http.ServeMux, db *pgxpool.Pool, auth types.AuthService, origin string, sources []string) {
 	h := handler{db: workspace.Pool(db), access: access.Store{DB: workspace.Pool(db)}, origin: origin, sources: sources}
 	h.registerFollowUp(mux, auth)
+	h.registerDashboards(mux, auth)
 	admin := middlewares.Authenticate(auth, h.access.Resolve, types.RoleAdmin, access.PublishJobs)
 	adminSession := middlewares.Authenticate(auth, h.access.Resolve, types.RoleAdmin)
 	applicantViewer := middlewares.Authenticate(auth, h.access.Resolve, types.RoleAdmin, access.ViewApplicants)
