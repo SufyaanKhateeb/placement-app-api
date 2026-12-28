@@ -31,6 +31,8 @@ func (h handler) registerFeed(mux *http.ServeMux, auth types.AuthService) {
 			next(w, r)
 		})
 	}
+	mux.Handle("GET "+feedPath+"/{id}/replies", guard(h.replies))
+	mux.Handle("POST "+feedPath+"/{id}/discussion", guard(h.write(h.discussion)))
 	mux.Handle("GET "+feedPath, guard(h.workspaceFeed))
 	mux.Handle("GET "+feedPath+"/{id}", guard(h.feedPost))
 	mux.Handle("PUT "+feedPath+"/{id}/bookmark", guard(h.write(h.bookmark)))
@@ -39,8 +41,9 @@ func (h handler) registerFeed(mux *http.ServeMux, auth types.AuthService) {
 
 type feedItem struct {
 	deliveredOpportunity
-	Saved          bool `json:"saved"`
-	RecipientCount *int `json:"recipientCount,omitempty"`
+	Engagement     engagement `json:"engagement"`
+	Saved          bool       `json:"saved"`
+	RecipientCount *int       `json:"recipientCount,omitempty"`
 }
 
 type feedPage struct {
@@ -100,20 +103,20 @@ func feedSelect(r *http.Request, staff bool) string {
 		}
 	}
 	return "SELECT " + visibleColumns + ", (" + acceptsApplicationsSQL + "), " + personal +
-		", " + bookmarkedSQL + ", " + count + feedScope(staff)
+		", " + bookmarkedSQL + ", " + count + ", " + engagementSQL(canModerate(r)) + feedScope(staff)
 }
 
 func scanFeedItem(row pgx.Row) (feedItem, error) {
 	var item feedItem
 	err := row.Scan(append(item.destinations(), &item.AcceptsApplications, &item.AppliedAt,
-		&item.FormSelfReported, &item.EligibilityReason, &item.Saved, &item.RecipientCount)...)
+		&item.FormSelfReported, &item.EligibilityReason, &item.Saved, &item.RecipientCount, &item.Engagement)...)
 	return item, err
 }
 
 func (h handler) workspaceFeed(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	view := q.Get("view")
-	if view != "" && view != "latest" && view != "saved" && view != "jobs" {
+	if view != "" && view != "latest" && view != "saved" && view != "jobs" && !(view == "reported" && canModerate(r)) {
 		utils.WriteJsonError(w, http.StatusBadRequest, errors.New("invalid feed view"))
 		return
 	}
@@ -125,6 +128,8 @@ func (h handler) workspaceFeed(w http.ResponseWriter, r *http.Request) {
 	viewer, _ := middlewares.Session(r.Context())
 	sql := feedSelect(r, viewer.IsAdmin())
 	switch view {
+	case "reported":
+		sql += " AND EXISTS (SELECT 1 FROM feed_reports fr WHERE fr.job_id=j.id AND fr.resolved_at IS NULL)"
 	case "jobs":
 		sql += " AND j.post_kind='job'"
 	case "saved":

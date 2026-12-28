@@ -20,6 +20,7 @@ const (
 	PublishJobs       = "jobs.publish"
 	ViewApplicants    = "jobs.applicants.view"
 	ViewStaffFeed     = "feed.staff.view"
+	ModerateFeed      = "feed.moderate"
 	SyncStudents      = "students.sync"
 )
 

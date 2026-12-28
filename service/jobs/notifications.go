@@ -39,4 +39,14 @@ const InboxJobsSQL = `
 			WHERE newer.kind=n.kind AND newer.target_id=n.target_id AND newer.revision>n.revision
 		)
 	  ))
+ UNION ALL
+ SELECT n.id,n.kind,n.occurred_at,n.read_at,COALESCE(NULLIF(j.title,''),'Placement update'),'/feed/'||j.id
+ ` + deliveredJoins + `
+ JOIN feed_replies reply ON reply.job_id=j.id AND reply.removed_at IS NULL
+ JOIN recipient_notifications n ON n.target_id=reply.id AND n.recipient_id=d.user_id
+ JOIN feed_replies parent ON parent.id=reply.parent_id AND parent.account_id=n.recipient_id
+    AND parent.job_id=reply.job_id AND parent.account_type=n.recipient_type AND NOT parent.staff AND parent.removed_at IS NULL
+ JOIN organization_memberships m ON m.organization_id=j.organization_id
+    AND m.account_id=parent.account_id AND m.account_type=parent.account_type AND m.revoked_at IS NULL
+ WHERE n.kind IN ('feed_reply','feed_mention') AND n.recipient_type='user' AND NOT $4 AND ` + deliveredEligibilitySQL + `
 `
