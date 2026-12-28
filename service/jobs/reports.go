@@ -144,7 +144,7 @@ WITH events AS (
  LEFT JOIN activity_choices c USING(user_id)
  WHERE d.job_id=$1
 ), days AS (
- SELECT (happened AT TIME ZONE 'UTC')::date day,count(*) n FROM facts
+ SELECT (happened AT TIME ZONE 'UTC')::date AS report_day,count(*) AS verified_count FROM facts
  WHERE internal OR confirmed GROUP BY 1
 )
 SELECT j.company||' · '||j.title,statement_timestamp(),p.approved_at,p.disabled_at,p.retention_days,
@@ -156,7 +156,7 @@ SELECT j.company||' · '||j.title,statement_timestamp(),p.approved_at,p.disabled
  ARRAY(SELECT count(DISTINCT actor) FROM events RIGHT JOIN
  unnest(ARRAY['post_impression','post_opened','post_saved','attachment_opened','apply_clicked','application_started','external_redirect']) WITH ORDINALITY AS k(kind,i)
  ON event=k.kind GROUP BY i ORDER BY i),
- ARRAY(SELECT day::text FROM days ORDER BY day),ARRAY(SELECT n FROM days ORDER BY day)
+ ARRAY(SELECT report_day::text FROM days ORDER BY report_day),ARRAY(SELECT verified_count FROM days ORDER BY report_day)
  FROM job_opportunities j LEFT JOIN activity_policy p USING(organization_id)
  WHERE j.id=$1 AND (j.employer_url='')=$2 AND ` + publishedOpportunitySQL
 

@@ -976,16 +976,33 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 		check(request("DELETE", fmt.Sprintf("%s/%d", own, other.ID), "owner", ""), 404)
 		check(request("DELETE", fmt.Sprintf("%s/%d", adminPath, other.ID), "publisher", ""), 204)
 	})
+	t.Run("opening report reads committed receipts", func(t *testing.T) {
+		account("report-applicant", true, false)
+		opening := readJob(request("POST", adminPath, "publisher", `{"title":"Report fixture","company":"Test","description":"Test","audience":{"verifiedUsers":true}}`), 201)
+		jobs = append(jobs, opening.ID)
+		check(request("PUT", fmt.Sprintf("/api/v1/jobs/%d/application", opening.ID), "report-applicant", ""), 200)
+		path := fmt.Sprintf("/api/v1/admin/reports/internal/%d", opening.ID)
+		check(request("GET", path, "applicant-viewer", ""), 403)
+		exec("INSERT INTO access_role_permissions(role_id,permission_key) VALUES ($1,'reports.read')", publisherRole)
+		response := request("GET", path, "publisher", "")
+		check(response, 200)
+		var snapshot report
+		if err := json.Unmarshal(response.Body.Bytes(), &snapshot); err != nil || snapshot.ID != opening.ID ||
+			len(snapshot.Metrics) == 0 || snapshot.Metrics[0].Label != "Verified applications" {
+			t.Fatalf("opening report did not return the receipt metric: %s", response.Body)
+		}
+	})
 	t.Run("feed visibility and private bookmarks", func(t *testing.T) {
 		account("reader", true, false)
+		account("feed-outsider", false, false)
 		post := readJob(request("POST", adminPath, "publisher", `{"kind":"post","description":"Feed example","audience":{"verifiedUsers":true}}`), 201)
 		jobs = append(jobs, post.ID)
 		path := fmt.Sprintf("%s/%d", feedPath, post.ID)
 		check(request("GET", feedPath, "", ""), 401)
 		check(request("GET", feedPath, "applicant-viewer", ""), 403)
 		check(request("GET", feedPath+"?before=123", "reader", ""), 400)
-		check(request("GET", path, "outsider", ""), 404)
-		check(request("PUT", path+"/bookmark", "outsider", ""), 404)
+		check(request("GET", path, "feed-outsider", ""), 404)
+		check(request("PUT", path+"/bookmark", "feed-outsider", ""), 404)
 		exec("INSERT INTO access_role_permissions VALUES ($1,'feed.staff.view')", publisherRole)
 		check(request("GET", path, "publisher", ""), 200)
 		draft := newJob("{}")
@@ -1019,6 +1036,7 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 	})
 	t.Run("private media follows its post", func(t *testing.T) {
 		account("media-reader", true, false)
+		account("media-outsider", false, false)
 		post := newJob(`{"kind":"post","description":"Office hours","attachments":[{"type":"application/pdf","name":"schedule.pdf","download":true,"data":"JVBERi0xLjQKJSVFT0YK"}]}`)
 		if len(post.Attachments) != 1 || post.Attachments[0].ID == "" || post.Attachments[0].Data != nil {
 			t.Fatal("draft missing private attachment metadata")
@@ -1029,7 +1047,7 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 		check(request("GET", url, "media-reader", ""), 404)
 		path := fmt.Sprintf("%s/%d", adminPath, post.ID)
 		check(request("PUT", path+"/publication", "publisher", `{"revision":1,"audience":{"verifiedUsers":true}}`), 200)
-		check(request("GET", url, "outsider", ""), 404)
+		check(request("GET", url, "media-outsider", ""), 404)
 		check(request("GET", url, "media-reader", ""), 200)
 		check(request("DELETE", path, "publisher", ""), 204)
 		check(request("GET", url, "media-reader", ""), 404)
