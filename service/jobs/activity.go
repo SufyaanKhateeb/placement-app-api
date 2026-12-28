@@ -47,7 +47,7 @@ func (h handler) observe(w http.ResponseWriter, r *http.Request) {
 	if e.Event == "post_impression" {
 		surface = "feed"
 	}
-	_, err := h.db.Exec(r.Context(), "SELECT record_activity($1,$2,$3,$4,$5,$6,$7)", session.Id, e.Job, e.Event, surface, e.ID, e.At, e.Duration)
+	_, err := h.db.Exec(r.Context(), "SELECT record_activity($1,$2,$3,$4,$5::text::uuid,$6,$7)", session.Id, e.Job, e.Event, surface, e.ID, e.At, e.Duration)
 	if err != nil {
 		utils.WriteJsonError(w, 503, errors.New("activity unavailable"))
 		return

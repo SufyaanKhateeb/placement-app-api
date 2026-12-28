@@ -27,7 +27,7 @@ CREATE INDEX application_followup_expiry ON application_followup_previews(organi
 ALTER TABLE notifications DROP CONSTRAINT notifications_kind_check;
 ALTER TABLE notifications ADD CONSTRAINT notifications_kind_check CHECK (kind IN (
     'job_delivered', 'application_questions_changed', 'form_submitted', 'form_resubmitted',
-    'form_approved', 'form_changes_requested', 'application_reminder'
+    'form_approved', 'form_changes_requested', 'feed_reply', 'feed_mention', 'application_reminder'
 ));
 
 COMMIT;

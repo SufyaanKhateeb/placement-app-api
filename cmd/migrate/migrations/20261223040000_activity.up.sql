@@ -41,7 +41,9 @@ DECLARE person uuid;
 BEGIN
  IF NOT EXISTS (SELECT FROM activity_policy WHERE disabled_at IS NULL AND approved_at<=happened)
  OR NOT EXISTS (SELECT FROM job_deliveries d JOIN workspace_users u ON u.id=d.user_id
- WHERE d.user_id=uid AND d.job_id=opening) THEN RETURN; END IF;
+ WHERE d.user_id=uid AND d.job_id=opening AND (u.verified OR EXISTS (
+ SELECT FROM form_verifications v JOIN form_submissions f ON f.id=v.submission_id WHERE f.user_id=u.id
+ ))) THEN RETURN; END IF;
  INSERT INTO activity_choices(user_id) VALUES(uid) ON CONFLICT DO NOTHING;
  SELECT actor INTO person FROM activity_choices WHERE user_id=uid AND NOT opted_out FOR SHARE;
  IF person IS NULL THEN RETURN; END IF;
