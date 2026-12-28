@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SufyaanKhateeb/college-placement-app-api/middlewares"
 	"github.com/SufyaanKhateeb/college-placement-app-api/service/access"
 	"github.com/SufyaanKhateeb/college-placement-app-api/service/forms"
 	"github.com/SufyaanKhateeb/college-placement-app-api/service/resumes"
@@ -46,7 +47,7 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 	fixture := fmt.Sprintf("jobs-%d", time.Now().UnixNano())
 	sessions := fixtureSessions{claims: make(map[string]types.CustomClaims)}
 	var jobs, roles []int64
-	var formID, submissionID, jobFormID int64
+	var formID, submissionID, jobFormID, publicEmployerID int64
 	t.Cleanup(func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -55,8 +56,9 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 				t.Errorf("clean job fixture: %v", err)
 			}
 		}
-		run("DELETE FROM access_audit WHERE action IN ('job.published', 'job.application_details.updated', 'job.deleted') AND (detail->>'jobId')::bigint=ANY($1::bigint[])", jobs)
+		run("DELETE FROM access_audit WHERE action IN ('job.published', 'job.application_details.updated', 'job.deleted', 'job.public_visibility_changed') AND (detail->>'jobId')::bigint=ANY($1::bigint[])", jobs)
 		run("DELETE FROM job_opportunities WHERE id=ANY($1::bigint[])", jobs)
+		run("DELETE FROM public_employers WHERE id=$1", publicEmployerID)
 		run("DELETE FROM form_verifications WHERE submission_id=$1", submissionID)
 		run("DELETE FROM form_submissions WHERE id=$1", submissionID)
 		run("DELETE FROM form_versions WHERE form_id=$1", formID)
@@ -170,6 +172,67 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 		}
 		return job
 	}
+	t.Run("public job projections exclude closed and withdrawn jobs without changing delivery", func(t *testing.T) {
+		check(request(http.MethodGet, publicJobsPath, "", ""), http.StatusNotFound)
+
+		// Exercise the launch candidate handlers under a private test mux.
+		registerPublicJobRoutes(mux, pool)
+		h := handler{db: pool, access: access.Store{DB: pool}, origin: "https://example.invalid"}
+		admin := middlewares.Authenticate(sessions, h.access.Resolve, types.RoleAdmin, access.PublishJobs)
+		mux.Handle("PUT "+adminPublicVisibilityPath, admin(h.write(h.writePublicVisibility)))
+		mux.Handle("DELETE "+adminPublicVisibilityPath, admin(h.write(h.writePublicVisibility)))
+		if err := pool.QueryRow(ctx, "INSERT INTO public_employers (name) VALUES ($1) RETURNING id", fixture).Scan(&publicEmployerID); err != nil {
+			t.Fatal(err)
+		}
+
+		publishListing := func(job adminOpportunity, applicationAccess string) publicVisibility {
+			t.Helper()
+			path := fmt.Sprintf("%s/%d", adminPath, job.ID)
+			check(request(http.MethodPut, path+"/publication", "publisher", `{"revision":1,"audience":{"verifiedUsers":true}}`), http.StatusOK)
+			body := fmt.Sprintf(`{"confirmed":true,"applicationAccess":%q,"description":"Public job summary","requirements":"Public skills"}`, applicationAccess)
+			check(request(http.MethodPut, path+"/public-visibility", "publisher", body), http.StatusForbidden)
+			exec(`INSERT INTO public_job_publisher_grants (job_id,employer_id,account_type,account_id,verified_at,verification_reference)
+                VALUES ($1,$2,'user',$3,clock_timestamp(),'test fixture')`, job.ID, publicEmployerID, publisher)
+			response := request(http.MethodPut, path+"/public-visibility", "publisher", body)
+			check(response, http.StatusOK)
+			var visibility publicVisibility
+			if err := json.Unmarshal(response.Body.Bytes(), &visibility); err != nil || !visibility.Visible || !publicJobSlug.MatchString(visibility.Slug) {
+				t.Fatalf("invalid public visibility: %s", response.Body)
+			}
+			return visibility
+		}
+		restricted := newJob(`{"title":"College only","company":"Private employer label","description":"Private text","contact":"private@example.invalid","academicSource":"college","minimumCgpa":7.5,"gradingScale":10}`)
+		open := newJob(`{"title":"Open listing","company":"Private employer label","description":"Private text"}`)
+		college := publishListing(restricted, "college_only")
+		independent := publishListing(open, "independent_allowed")
+		for _, listing := range []publicVisibility{college, independent} {
+			response := request(http.MethodGet, publicJobsPath+"/"+listing.Slug, "", "")
+			check(response, http.StatusOK)
+			var got publicJob
+			if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil || got.ApplicationAccess != listing.ApplicationAccess ||
+				got.CompanyName != fixture || got.Description != listing.Description || got.Requirements != listing.Requirements {
+				t.Fatalf("invalid public projection: %s", response.Body)
+			}
+			for _, private := range []string{"private@example.invalid", "Private text", "minimumCgpa", "recipientCount", "Private employer label"} {
+				if strings.Contains(response.Body.String(), private) {
+					t.Fatalf("public payload exposed private value %q", private)
+				}
+			}
+			if response.Header().Get("Cache-Control") != "no-store" {
+				t.Fatal("public projection can be cached")
+			}
+		}
+		check(request(http.MethodGet, fmt.Sprintf("/api/v1/jobs/%d", open.ID), "outsider", ""), http.StatusNotFound)
+		exec("UPDATE job_opportunities SET deadline=statement_timestamp()-interval '1 second' WHERE id=$1", open.ID)
+		check(request(http.MethodGet, publicJobsPath+"/"+independent.Slug, "", ""), http.StatusNotFound)
+		check(request(http.MethodDelete, fmt.Sprintf("%s/%d/public-visibility", adminPath, restricted.ID), "publisher", ""), http.StatusNoContent)
+		check(request(http.MethodGet, publicJobsPath+"/"+college.Slug, "", ""), http.StatusNotFound)
+		response := request(http.MethodGet, publicJobsPath+"?q="+fixture, "", "")
+		check(response, http.StatusOK)
+		if strings.Contains(response.Body.String(), independent.Slug) || strings.Contains(response.Body.String(), college.Slug) {
+			t.Fatalf("closed or withdrawn listing still discoverable: %s", response.Body)
+		}
+	})
 	t.Run("academic eligibility follows the current synced record", func(t *testing.T) {
 		job := newJob(`{"title":"Graduate","company":"College","description":"Hiring","academicSource":"college","minimumCgpa":7.5,"gradingScale":10,"noActiveBacklogs":true}`)
 		check(request(http.MethodPut, fmt.Sprintf("%s/%d/publication", adminPath, job.ID), "publisher", `{"revision":1,"audience":{"verifiedUsers":true}}`), http.StatusOK)

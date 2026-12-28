@@ -1,5 +1,5 @@
 package jobs
 
-// Register public publishing and discovery routes only after the college and
+// PublicJobsLaunchApproved gates publishing and discovery until the college and
 // product owner approve the pilot and independent applicant data ownership.
-const publicJobsLaunchApproved = false
+const PublicJobsLaunchApproved = false

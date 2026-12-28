@@ -57,6 +57,13 @@ func RegisterRoutes(mux *http.ServeMux, db *pgxpool.Pool, auth types.AuthService
 	mux.Handle("GET /api/v1/activity/preferences", user(h.privacy))
 	mux.Handle("PUT /api/v1/activity/preferences", user(h.write(h.privacy)))
 
+	if PublicJobsLaunchApproved {
+		registerPublicJobRoutes(mux, db)
+		mux.Handle("GET "+adminPublicVisibilityPath, admin(h.getPublicVisibility))
+		mux.Handle("PUT "+adminPublicVisibilityPath, admin(h.write(h.writePublicVisibility)))
+		mux.Handle("DELETE "+adminPublicVisibilityPath, admin(h.write(h.writePublicVisibility)))
+	}
+
 	mux.Handle("GET "+adminPath+"/academic-sources", admin(func(w http.ResponseWriter, r *http.Request) {
 		utils.WriteJson(w, http.StatusOK, h.availableSources(r))
 	}))
