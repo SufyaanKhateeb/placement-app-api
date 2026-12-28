@@ -61,7 +61,13 @@ func (h handler) claim(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var status string
-	err := pgx.BeginFunc(ctx, h.db, func(tx pgx.Tx) error {
+	change := func(action func(pgx.Tx) error) error {
+		if staff {
+			return h.access.ChangeWithPermission(ctx, s, "applications.verify", action)
+		}
+		return pgx.BeginFunc(ctx, h.db, action)
+	}
+	err := change(func(tx pgx.Tx) error {
 		var eligible bool
 		query := "SELECT (" + eligibilitySQL + ")=''" + deliveredJobs + " AND j.id=$2 AND j.employer_url<>'' FOR UPDATE OF d"
 		if err := tx.QueryRow(ctx, query, uid, id).Scan(&eligible); err != nil {
@@ -80,4 +86,40 @@ func (h handler) claim(w http.ResponseWriter, r *http.Request) {
 		return tx.QueryRow(ctx, `SELECT coalesce((SELECT CASE WHEN verified AND submitted THEN 'verified' WHEN verified THEN 'declined' WHEN submitted THEN 'reported' ELSE 'withdrawn' END FROM external_claims WHERE user_id=$1 AND job_id=$2),'unknown')`, uid, id).Scan(&status)
 	})
 	respond(w, 200, map[string]string{"status": status}, err)
+}
+
+func (h handler) externalReview(w http.ResponseWriter, r *http.Request) {
+	id, ok := readPositive(w, r.PathValue("id"), "job")
+	if !ok {
+		return
+	}
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	if len(query) < 2 || len(query) > 100 {
+		utils.WriteJsonError(w, 400, errors.New("enter 2 to 100 characters to find a recipient"))
+		return
+	}
+	rows, err := h.db.Query(r.Context(), `
+ SELECT d.user_id,concat_ws(' ',u.firstname,u.lastname),
+ CASE WHEN c.verified AND c.submitted THEN 'verified'
+ WHEN c.verified THEN 'declined' WHEN c.submitted THEN 'reported'
+ WHEN c.submitted IS FALSE THEN 'withdrawn' ELSE 'unknown' END
+ `+deliveredJoins+`
+ LEFT JOIN external_claims c ON c.job_id=d.job_id AND c.user_id=d.user_id
+ WHERE j.id=$1 AND j.employer_url<>'' AND `+deliveredEligibilitySQL+`
+ AND strpos(lower(concat_ws(' ',u.firstname,u.lastname)),lower($2))>0
+ ORDER BY u.firstname,u.lastname,d.user_id LIMIT 30`, id, query)
+	if err != nil {
+		respond(w, 200, nil, err)
+		return
+	}
+	type recipient struct {
+		ID     int    `json:"id"`
+		Name   string `json:"name"`
+		Status string `json:"status"`
+	}
+	items, err := pgx.CollectRows(rows, pgx.RowToStructByPos[recipient])
+	if items == nil {
+		items = []recipient{}
+	}
+	respond(w, 200, items, err)
 }

@@ -53,6 +53,7 @@ func RegisterRoutes(mux *http.ServeMux, db *pgxpool.Pool, auth types.AuthService
 	mux.Handle("GET /api/v1/jobs/{id}/claim", user(h.claim))
 	mux.Handle("PUT /api/v1/jobs/{id}/claim", user(h.write(h.claim)))
 	mux.Handle("PUT /api/v1/admin/jobs/{id}/evidence", middlewares.Authenticate(auth, h.access.Resolve, types.RoleAdmin, "applications.verify")(h.write(h.claim)))
+	mux.Handle("GET /api/v1/admin/jobs/{id}/evidence", middlewares.Authenticate(auth, h.access.Resolve, types.RoleAdmin, "applications.verify")(h.externalReview))
 	mux.Handle("POST /api/v1/activity", user(h.write(h.observe)))
 	mux.Handle("GET /api/v1/activity/preferences", user(h.privacy))
 	mux.Handle("PUT /api/v1/activity/preferences", user(h.write(h.privacy)))
