@@ -54,7 +54,25 @@ func (h handler) accounts(w http.ResponseWriter, r *http.Request) {
 		utils.WriteJsonError(w, http.StatusBadRequest, errors.New("account search is too long"))
 		return
 	}
-	value, err := h.store.accounts(r.Context(), search)
+	offset, limit := 0, 40
+	query := r.URL.Query()
+	if query.Has("offset") {
+		n, err := strconv.Atoi(query.Get("offset"))
+		if err != nil || n < 0 {
+			utils.WriteJsonError(w, http.StatusBadRequest, errors.New("invalid account offset"))
+			return
+		}
+		offset = n
+	}
+	if query.Has("limit") {
+		n, err := strconv.Atoi(query.Get("limit"))
+		if err != nil || n < 1 || n > 40 {
+			utils.WriteJsonError(w, http.StatusBadRequest, errors.New("account limit must be between 1 and 40"))
+			return
+		}
+		limit = n
+	}
+	value, err := h.store.accounts(r.Context(), search, offset, limit)
 	respond(w, http.StatusOK, value, err)
 }
 

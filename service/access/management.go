@@ -141,7 +141,7 @@ func (s Store) catalog(ctx context.Context) (catalog, error) {
 	return result, err
 }
 
-func (s Store) accounts(ctx context.Context, search string) ([]account, error) {
+func (s Store) accounts(ctx context.Context, search string, offset, limit int) ([]account, error) {
 	rows, err := s.DB.Query(ctx, `
 		SELECT kind, id, name, email, is_admin
 		FROM (
@@ -151,8 +151,8 @@ func (s Store) accounts(ctx context.Context, search string) ([]account, error) {
 			SELECT 'admin', id, concat_ws(' ', firstname, lastname), email, TRUE FROM workspace_admins
 		) a
 		WHERE strpos(lower(email), lower($1)) > 0 OR strpos(lower(name), lower($1)) > 0
-		ORDER BY lower(name), kind, id LIMIT 40
-	`, search)
+		ORDER BY lower(name), kind, id LIMIT $2 OFFSET $3
+	`, search, limit, offset)
 	if err != nil {
 		return nil, err
 	}
