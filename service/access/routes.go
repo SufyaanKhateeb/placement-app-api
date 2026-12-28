@@ -30,6 +30,7 @@ func (s Store) RegisterRoutes(mux *http.ServeMux, auth types.AuthService, origin
 	mux.Handle("GET "+path, requireManager(h.catalog))
 	mux.Handle("GET "+path+"/accounts", requireManager(h.accounts))
 	mux.Handle("GET "+path+"/accounts/{kind}/{id}/roles", requireManager(h.accountRoles))
+	mux.Handle("PATCH "+path+"/accounts/{kind}/{id}/roles", requireManager(h.write(h.updateRoles)))
 	mux.Handle("GET "+path+"/audit", requireManager(h.audit))
 	mux.Handle("POST "+path+"/roles", requireManager(h.write(h.saveRole)))
 	mux.Handle("GET "+path+"/roles/{role}", requireManager(h.getRole))
@@ -133,6 +134,53 @@ func (h handler) saveRole(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Location", fmt.Sprintf("/api/v1/admin/access/roles/%d", id))
 	}
 	respond(w, status, map[string]int64{"id": id}, err)
+}
+
+func (h handler) updateRoles(w http.ResponseWriter, r *http.Request) {
+	kind, id, ok := readAccount(w, r)
+	if !ok {
+		return
+	}
+	var input struct {
+		Action        string  `json:"action"`
+		RoleIDs       []int64 `json:"roleIds"`
+		SubmissionIDs []int64 `json:"submissionIds"`
+	}
+	if !readJSON(w, r, &input) {
+		return
+	}
+	add := input.Action == "add"
+	if (!add && input.Action != "remove") || len(input.RoleIDs)+len(input.SubmissionIDs) == 0 ||
+		(len(input.SubmissionIDs) > 0 && (add || kind != types.RoleUser)) {
+		utils.WriteJsonError(w, http.StatusBadRequest, errors.New("invalid role change"))
+		return
+	}
+	for _, ids := range [][]int64{input.RoleIDs, input.SubmissionIDs} {
+		seen := make(map[int64]bool, len(ids))
+		for _, item := range ids {
+			if item <= 0 || seen[item] {
+				utils.WriteJsonError(w, http.StatusBadRequest, errors.New("expected unique positive IDs"))
+				return
+			}
+			seen[item] = true
+		}
+	}
+	ctx := r.Context()
+	actor, _ := middlewares.Session(ctx)
+	err := h.store.change(ctx, actor, func(tx pgx.Tx) error {
+		for _, roleID := range input.RoleIDs {
+			if err := changeAssignment(ctx, tx, actor, kind, id, roleID, add); err != nil {
+				return err
+			}
+		}
+		for _, submissionID := range input.SubmissionIDs {
+			if err := revokeApproval(ctx, tx, actor, id, submissionID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	respond(w, http.StatusNoContent, nil, err)
 }
 
 func (h handler) assignment(w http.ResponseWriter, r *http.Request) {
