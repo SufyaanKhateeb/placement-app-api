@@ -11,6 +11,7 @@ import (
 
 	"github.com/SufyaanKhateeb/college-placement-app-api/middlewares"
 	"github.com/SufyaanKhateeb/college-placement-app-api/service/forms"
+	"github.com/SufyaanKhateeb/college-placement-app-api/service/resumes"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -161,11 +162,14 @@ func compatibleAnswers(saved *forms.Definition, current forms.Definition, answer
 	return values
 }
 
+var errResumeUnavailable = errors.New("choose an available resume version or submit without one")
+
 type applicationInput struct {
-	FormID  int64                      `json:"formId"`
-	Version int                        `json:"version"`
-	Values  map[string]json.RawMessage `json:"values"`
-	Update  bool                       `json:"update,omitempty"`
+	ResumeID *int64                     `json:"resumeId,omitempty"`
+	FormID   int64                      `json:"formId"`
+	Version  int                        `json:"version"`
+	Values   map[string]json.RawMessage `json:"values"`
+	Update   bool                       `json:"update,omitempty"`
 }
 
 func (input applicationInput) matches(formID *int64, version *int) bool {
@@ -194,6 +198,9 @@ func (h handler) apply(w http.ResponseWriter, r *http.Request) {
 	var result applicationReceipt
 	err := pgx.BeginFunc(ctx, h.db, func(tx pgx.Tx) error {
 		if input.Update {
+			if input.ResumeID != nil {
+				return errResumeUnavailable
+			}
 			return updateApplication(ctx, tx, session.Id, id, input, &result)
 		}
 		var blocked string
@@ -232,10 +239,20 @@ func (h handler) apply(w http.ResponseWriter, r *http.Request) {
 			return errApplicationFormChanged
 		}
 
+		if input.ResumeID != nil {
+			var resumeID int64
+			err := tx.QueryRow(ctx, "SELECT id FROM resume_versions WHERE id=$1 AND user_id=$2 AND removed_at IS NULL FOR SHARE", *input.ResumeID, session.Id).Scan(&resumeID)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errResumeUnavailable
+			}
+			if err != nil {
+				return err
+			}
+		}
 		err = tx.QueryRow(ctx, `
-			INSERT INTO job_applications (user_id, job_id, applied_at, form_id, form_version, answers) VALUES ($1, $2, $3, $4, $5, $6)
+			INSERT INTO job_applications (user_id, job_id, applied_at, form_id, form_version, answers, resume_id) VALUES ($1, $2, $3, $4, $5, $6, $7)
 			ON CONFLICT (user_id, job_id) DO NOTHING RETURNING applied_at, form_self_reported
-		`, session.Id, id, receivedAt, formID, formVersion, answers).Scan(&result.AppliedAt, &result.FormSelfReported)
+		`, session.Id, id, receivedAt, formID, formVersion, answers, input.ResumeID).Scan(&result.AppliedAt, &result.FormSelfReported)
 		if errors.Is(err, pgx.ErrNoRows) {
 			// A separate statement also sees a concurrent insert that just won the conflict.
 			return tx.QueryRow(ctx, `SELECT applied_at, form_self_reported FROM job_applications WHERE user_id=$1 AND job_id=$2`,
@@ -300,6 +317,7 @@ type applicant struct {
 	AppliedAt        time.Time `json:"appliedAt"`
 	FormSelfReported bool      `json:"formSelfReported,omitempty"`
 	HasAnswers       bool      `json:"hasAnswers,omitempty"`
+	HasResume        bool      `json:"hasResume,omitempty"`
 }
 
 type applicantPage struct {
@@ -329,7 +347,7 @@ func (h handler) applicants(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rows, err := h.db.Query(ctx, `
-		SELECT a.id, a.user_id, u.firstname, u.lastname, u.email, a.applied_at, a.form_self_reported, a.answers IS NOT NULL
+		SELECT a.id, a.user_id, u.firstname, u.lastname, u.email, a.applied_at, a.form_self_reported, a.answers IS NOT NULL, a.resume_id IS NOT NULL
 		FROM job_applications a JOIN workspace_users u ON u.id=a.user_id
 		WHERE a.job_id=$1 AND ($2::bigint=0 OR a.id<$2)
 		  AND ($4='' OR strpos(lower(u.firstname || ' ' || u.lastname), lower($4))>0
@@ -375,4 +393,24 @@ func (h handler) applicantAnswers(w http.ResponseWriter, r *http.Request) {
 			&result.FirstName, &result.LastName, &result.Email, &result.JobTitle, &result.Company)
 	result.Form = &form
 	respond(w, http.StatusOK, result, err)
+}
+
+func (h handler) applicantResume(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	job, ok := readPositive(w, r.PathValue("id"), "job ID")
+	if !ok {
+		return
+	}
+	applicant, ok := readPositive(w, r.PathValue("applicantId"), "applicant ID")
+	if !ok {
+		return
+	}
+	var file resumes.File
+	err := h.db.QueryRow(r.Context(), `
+		SELECT v.name, v.kind, v.content
+		FROM job_applications a
+		JOIN job_opportunities j ON a.job_id=j.id
+		JOIN resume_versions v ON v.id=a.resume_id AND v.user_id=a.user_id
+		WHERE a.job_id=$1 AND a.id=$2 AND `+publishedOpportunitySQL, job, applicant).Scan(&file.Name, &file.Kind, &file.Content)
+	respond(w, http.StatusOK, file, err)
 }

@@ -61,6 +61,7 @@ func RegisterRoutes(mux *http.ServeMux, db *pgxpool.Pool, auth types.AuthService
 	}))
 	mux.Handle("GET "+adminPath, adminSession(h.adminList))
 	mux.Handle("GET "+adminPath+"/{id}", admin(h.adminGet))
+	mux.Handle("POST "+adminPath+"/{id}/applicants/{applicantId}/resume", applicantViewer(h.write(h.applicantResume)))
 	mux.Handle("GET "+adminPath+"/{id}/applicants", applicantViewer(h.applicants))
 	mux.Handle("GET "+adminPath+"/{id}/applicants/{applicantId}/answers", applicantViewer(h.applicantAnswers))
 	mux.Handle("GET "+adminPath+"/application-forms", admin(h.applicationForms))
@@ -88,6 +89,7 @@ func RegisterRoutes(mux *http.ServeMux, db *pgxpool.Pool, auth types.AuthService
 	mux.Handle("PUT /api/v1/jobs/{id}/application", user(h.write(h.apply)))
 	mux.Handle("GET /api/v1/my-applications", user(h.myApplications))
 	mux.Handle("GET /api/v1/my-applications/{id}", user(h.myApplicationHistory))
+	mux.Handle("POST /api/v1/my-applications/{id}/resume", user(h.write(h.myApplicationResume)))
 }
 
 func (h handler) write(next http.HandlerFunc) http.HandlerFunc {
@@ -152,6 +154,8 @@ func respond(w http.ResponseWriter, status int, value any, err error) {
 		utils.WriteAPIError(w, http.StatusForbidden, "ineligible", blocked, nil)
 	case errors.Is(err, errApplicationsClosed):
 		utils.WriteAPIError(w, http.StatusConflict, "applications_closed", err, nil)
+	case errors.Is(err, errResumeUnavailable):
+		utils.WriteAPIError(w, http.StatusConflict, "resume_unavailable", err, nil)
 	case errors.Is(err, errApplicationFormChanged):
 		utils.WriteAPIError(w, http.StatusConflict, "version_changed", err, nil)
 	case errors.Is(err, errNoApplicationUpdate):

@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -11,7 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SufyaanKhateeb/college-placement-app-api/service/access"
 	"github.com/SufyaanKhateeb/college-placement-app-api/service/forms"
+	"github.com/SufyaanKhateeb/college-placement-app-api/service/resumes"
 	"github.com/SufyaanKhateeb/college-placement-app-api/types"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -131,6 +134,7 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 	mux := http.NewServeMux()
 	RegisterRoutes(mux, pool, sessions, "https://example.invalid", []string{"college"})
 	forms.RegisterRoutes(mux, pool, sessions, "https://example.invalid")
+	resumes.RegisterRoutes(mux, pool, sessions, "https://example.invalid", access.Store{DB: pool}.Resolve)
 	request := func(method, path, who, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(body)).WithContext(ctx)
 		r.Header.Set("Content-Type", "application/json")
@@ -913,5 +917,64 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 		check(request("GET", url, "media-reader", ""), 200)
 		check(request("DELETE", path, "publisher", ""), 204)
 		check(request("GET", url, "media-reader", ""), 404)
+	})
+
+	t.Run("submitted resumes keep their exact bytes and their opening access", func(t *testing.T) {
+		const owner = "resume-owner"
+		student := account(owner, true, false)
+		const resumePath = "/api/v1/resumes"
+		const first = "First resume"
+		const second = "Second resume"
+		version := func(name, text string) int64 {
+			t.Helper()
+			body := fmt.Sprintf(`{"name":%q,"content":%q}`, name, base64.StdEncoding.EncodeToString([]byte(text)))
+			response := request("POST", resumePath, owner, body)
+			check(response, 200)
+			var v resumes.Version
+			if err := json.Unmarshal(response.Body.Bytes(), &v); err != nil || v.ID == 0 {
+				t.Fatalf("invalid upload receipt: %s", response.Body)
+			}
+			return v.ID
+		}
+		versionID := version("first.txt", first)
+		original := fmt.Sprintf("%s/%d", resumePath, versionID)
+		replacement := fmt.Sprintf("%s/%d/default", resumePath, version("second.txt", second))
+		check(request("PUT", original+"/default", owner, ""), 200)
+		check(request("POST", original+"/preview", "verified", ""), 404)
+		opening := newJob(`{"title":"Resume fixture","company":"Test","description":"Test"}`)
+		check(request("PUT", fmt.Sprintf("%s/%d/publication", adminPath, opening.ID), "publisher", `{"revision":1,"audience":{"verifiedUsers":true}}`), 200)
+		applyPath := fmt.Sprintf("/api/v1/jobs/%d/application", opening.ID)
+		body := fmt.Sprintf(`{"resumeId":%d}`, versionID)
+		check(request("PUT", applyPath, "verified", body), 409)
+		check(request("PUT", applyPath, owner, body), 200)
+
+		var applicationID int64
+		if err := pool.QueryRow(ctx, "SELECT id FROM job_applications WHERE job_id=$1 AND user_id=$2", opening.ID, student).Scan(&applicationID); err != nil {
+			t.Fatal(err)
+		}
+		reviewerURL := fmt.Sprintf("%s/%d/applicants/%d/resume", adminPath, opening.ID, applicationID)
+		ownerURL := fmt.Sprintf("/api/v1/my-applications/%d/resume", applicationID)
+		verify := func(url, who string) {
+			t.Helper()
+			response := request("POST", url, who, "")
+			check(response, 200)
+			var file resumes.File
+			if err := json.Unmarshal(response.Body.Bytes(), &file); err != nil || string(file.Content) != first {
+				t.Fatal("submission did not retain the selected version")
+			}
+			if !strings.Contains(response.Header().Get("Cache-Control"), "no-store") {
+				t.Fatal("private resume must not be cached")
+			}
+			check(request("GET", url, who, ""), 405)
+		}
+		verify(reviewerURL, "applicant-viewer")
+		check(request("PUT", replacement, owner, ""), 200)
+		check(request("DELETE", original, owner, ""), 200)
+		check(request("POST", original+"/preview", owner, ""), 404)
+		verify(reviewerURL, "applicant-viewer")
+		verify(ownerURL, owner)
+		check(request("POST", reviewerURL, "publisher", ""), 403)
+		check(request("POST", ownerURL, "verified", ""), 404)
+		check(request("POST", fmt.Sprintf("%s/%d/applicants/%d/resume", adminPath, expired.ID, applicationID), "applicant-viewer", ""), 404)
 	})
 }
