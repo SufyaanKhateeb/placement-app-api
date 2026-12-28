@@ -174,6 +174,7 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 	}
 	t.Run("public job projections exclude closed and withdrawn jobs without changing delivery", func(t *testing.T) {
 		check(request(http.MethodGet, publicJobsPath, "", ""), http.StatusNotFound)
+		check(request(http.MethodGet, seekerPath+"/jobs", "verified", ""), http.StatusNotFound)
 
 		// Exercise the launch candidate handlers under a private test mux.
 		registerPublicJobRoutes(mux, pool)
@@ -223,11 +224,63 @@ func TestJobPublicationAndApplicationsPostgres(t *testing.T) {
 			}
 		}
 		check(request(http.MethodGet, fmt.Sprintf("/api/v1/jobs/%d", open.ID), "outsider", ""), http.StatusNotFound)
+
+		user := middlewares.Authenticate(sessions, h.access.Resolve, types.RoleUser)
+		h.registerSeekerRoutes(mux, user)
+		check(request("GET", seekerPath+"/jobs", "", ""), 401)
+		var listingID int64
+		if err := pool.QueryRow(ctx, "SELECT id FROM public_jobs WHERE slug=$1", independent.Slug).Scan(&listingID); err != nil {
+			t.Fatal(err)
+		}
+		check(request("PUT", fmt.Sprintf("%s/saved/%d", seekerPath, listingID), "verified", ""), 204)
+		check(request("PUT", fmt.Sprintf("%s/following/%d", seekerPath, publicEmployerID), "verified", ""), 204)
+		readSeekerFeed := func(who, filter string) seekerFeed {
+			t.Helper()
+			response := request("GET", seekerPath+"/jobs?q=Open+listing&filter="+filter, who, "")
+			check(response, 200)
+			var feed seekerFeed
+			if err := json.Unmarshal(response.Body.Bytes(), &feed); err != nil {
+				t.Fatal(err)
+			}
+			return feed
+		}
+		if feed := readSeekerFeed("verified", "saved"); len(feed.Items) != 1 || !feed.Items[0].Saved || !feed.Items[0].Following || feed.Personalized {
+			t.Fatalf("incorrect private feed marks or default preference: %+v", feed)
+		}
+		if feed := readSeekerFeed("outsider", "saved"); len(feed.Items) != 0 {
+			t.Fatal("one seeker's saved jobs were visible to another seeker")
+		}
+		check(request("PUT", seekerPath+"/preferences", "verified", `{"personalized":true}`), 204)
+		if feed := readSeekerFeed("verified", "recommended"); len(feed.Items) != 1 || !feed.Personalized {
+			t.Fatal("recommendations should honor opt-in and employer following")
+		}
+		check(request("PUT", seekerPath+"/preferences", "verified", `{"personalized":false}`), 204)
+		if feed := readSeekerFeed("verified", "recommended"); len(feed.Items) != 0 || feed.Personalized {
+			t.Fatal("recommendations should stop after opt-out")
+		}
+
+		upload := request("POST", "/api/v1/resumes", "verified",
+			fmt.Sprintf(`{"name":"seeker.txt","content":%q}`, base64.StdEncoding.EncodeToString([]byte("Public skills listed in a project."))))
+		check(upload, 200)
+		var version resumes.Version
+		if err := json.Unmarshal(upload.Body.Bytes(), &version); err != nil || version.ID < 1 {
+			t.Fatal("comparison fixture resume did not upload")
+		}
+		comparison := seekerPath + "/jobs/" + independent.Slug + "/resume-comparison"
+		input := fmt.Sprintf(`{"resumeId":%d}`, version.ID)
+		response := request("POST", comparison, "verified", input)
+		check(response, 200)
+		if !strings.Contains(response.Body.String(), "Public skills listed in a project.") {
+			t.Fatal("comparison should cite the exact resume line")
+		}
+		check(request("POST", comparison, "outsider", input), 404)
+
 		exec("UPDATE job_opportunities SET deadline=statement_timestamp()-interval '1 second' WHERE id=$1", open.ID)
 		check(request(http.MethodGet, publicJobsPath+"/"+independent.Slug, "", ""), http.StatusNotFound)
+		check(request("POST", comparison, "verified", input), 404)
 		check(request(http.MethodDelete, fmt.Sprintf("%s/%d/public-visibility", adminPath, restricted.ID), "publisher", ""), http.StatusNoContent)
 		check(request(http.MethodGet, publicJobsPath+"/"+college.Slug, "", ""), http.StatusNotFound)
-		response := request(http.MethodGet, publicJobsPath+"?q="+fixture, "", "")
+		response = request(http.MethodGet, publicJobsPath+"?q="+fixture, "", "")
 		check(response, http.StatusOK)
 		if strings.Contains(response.Body.String(), independent.Slug) || strings.Contains(response.Body.String(), college.Slug) {
 			t.Fatalf("closed or withdrawn listing still discoverable: %s", response.Body)

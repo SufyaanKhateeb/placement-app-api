@@ -145,13 +145,16 @@ func (g *GoogleSignIn) flowCookie(value string, maxAge int) *http.Cookie {
 
 func (g *GoogleSignIn) start(w http.ResponseWriter, r *http.Request) {
 	reference := "0"
-	if from := r.URL.Query().Get("from"); publicJobReturnPath(from) {
+	if from := r.URL.Query().Get("from"); publicSeekerReturnPath(from) {
 		reference = from
 	}
 	http.Redirect(w, r, g.begin(w, googleUserFlow, reference), http.StatusFound)
 }
 
-func publicJobReturnPath(path string) bool {
+func publicSeekerReturnPath(path string) bool {
+	if path == "/public/seeker" {
+		return true
+	}
 	slug, ok := strings.CutPrefix(path, "/public/jobs/")
 	if !ok || len(slug) != 32 || strings.ToLower(slug) != slug {
 		return false
@@ -321,7 +324,7 @@ func (g *GoogleSignIn) callback(w http.ResponseWriter, r *http.Request) {
 		destination = "/admin/invitation"
 	} else if account.IsAdmin() {
 		destination = "/admin"
-	} else if mode == googleUserFlow && publicJobReturnPath(params[4]) {
+	} else if mode == googleUserFlow && publicSeekerReturnPath(params[4]) {
 		destination = params[4]
 	}
 	http.Redirect(w, r, g.frontend+destination, http.StatusSeeOther)

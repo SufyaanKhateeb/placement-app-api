@@ -60,6 +60,7 @@ func RegisterRoutes(mux *http.ServeMux, db *pgxpool.Pool, auth types.AuthService
 
 	if PublicJobsLaunchApproved {
 		registerPublicJobRoutes(mux, db)
+		h.registerSeekerRoutes(mux, user)
 		mux.Handle("GET "+adminPublicVisibilityPath, admin(h.getPublicVisibility))
 		mux.Handle("PUT "+adminPublicVisibilityPath, admin(h.write(h.writePublicVisibility)))
 		mux.Handle("DELETE "+adminPublicVisibilityPath, admin(h.write(h.writePublicVisibility)))

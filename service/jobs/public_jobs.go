@@ -35,9 +35,8 @@ type publicJob struct {
 
 const publicJobColumns = "p.id,p.slug,g.employer_id,p.company_name,p.title,p.description,p.requirements,p.location,p.closes_at,p.application_access"
 const publicJobOpen = "p.withdrawn_at IS NULL AND g.revoked_at IS NULL AND (p.closes_at IS NULL OR p.closes_at > statement_timestamp())"
-const readPublicJobs = "SELECT " + publicJobColumns + `
-	FROM public_jobs p JOIN public_job_publisher_grants g ON g.id=p.grant_id
-	WHERE ` + publicJobOpen
+const publicJobSource = " FROM public_jobs p JOIN public_job_publisher_grants g ON g.id=p.grant_id "
+const readPublicJobs = "SELECT " + publicJobColumns + publicJobSource + "WHERE " + publicJobOpen
 
 func registerPublicJobRoutes(mux *http.ServeMux, db *pgxpool.Pool) {
 	browse := publicJobBrowse{db: db}
