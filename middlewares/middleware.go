@@ -99,7 +99,9 @@ func Authenticate(auth types.AuthService, resolve ResolvePermissions, accountTyp
 			if refresh {
 				lifetime := time.Duration(config.Env.JWTExpirationTime) * time.Second
 				claims.Type = role
-				claims.AdminMode = session.AdminMode
+				// Preserve the login choice across workspaces. The effective
+				// admin mode is resolved from permissions on every request.
+				claims.AdminMode = role == types.RoleUser && claims.AdminMode
 				access, err := auth.SignJwt(lifetime, *claims)
 				if err != nil {
 					utils.WriteJsonError(w, http.StatusInternalServerError, errors.New("could not refresh session"))
