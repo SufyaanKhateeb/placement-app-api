@@ -1,5 +1,7 @@
 # Placement App workflow
 
+For changes that affect the UI, consult the [Placement App design guide](../placement-app-ui/DESIGN.md) for shared components, layout, interaction patterns and accessibility.
+
 Handle one Linear issue per Codex chat and one feature branch per affected repository.
 
 1. Start a new chat titled with the Linear issue ID and title. Read the ticket and its acceptance criteria. Pull in relevant decisions and test results from related chats when needed. Use the issue ID to find those chats and verify their details against Linear, GitHub, and the current code. If chat history is unavailable, use the ticket, merged pull requests, and commits to reconstruct the relevant context.
