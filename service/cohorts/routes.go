@@ -35,8 +35,8 @@ func RegisterRoutes(mux *http.ServeMux, db *pgxpool.Pool, auth types.AuthService
 	guard := middlewares.Authenticate(auth, h.store.Resolve, types.RoleAdmin, permission)
 	mux.Handle("GET "+path, guard(h.list))
 	mux.Handle("GET "+path+"/{id}", guard(h.roster))
-	mux.Handle("GET "+path+"/{id}/students/{user}", guard(h.history))
-	mux.Handle("POST "+path+"/{id}/students/{user}", guard(h.record))
+	mux.Handle("GET "+path+"/{id}/workspace-students/{student}", guard(h.history))
+	mux.Handle("POST "+path+"/{id}/workspace-students/{student}", guard(h.record))
 }
 
 func (h handler) read(w http.ResponseWriter, r *http.Request, q string, args ...any) {
@@ -65,15 +65,18 @@ func param(r *http.Request, name string) int64 {
 
 func (h handler) roster(w http.ResponseWriter, r *http.Request) {
 	params := r.URL.Query()
-	after, _ := strconv.ParseInt(params.Get("after"), 10, 32)
+	after, _ := strconv.ParseInt(params.Get("after"), 10, 64)
 	h.read(w, r, `SELECT jsonb_build_object('students',array(
- SELECT jsonb_build_object('id',s.user_id,'name',coalesce(nullif(concat_ws(' ',u.firstname,u.lastname),''),'Former member'),
- 'email',u.email,'department',s.department,'year',s.graduation_year,'exclusion',s.exclusion,
+ SELECT jsonb_build_object('studentId',s.workspace_student_id,
+ 'name',coalesce(nullif(concat_ws(' ',w.first_name,w.last_name),''),nullif(concat_ws(' ',u.firstname,u.lastname),''),'Student'),
+ 'email',coalesce(w.college_email,u.email),'department',s.department,'year',s.graduation_year,'exclusion',s.exclusion,
  'status',s.status,'offers',s.offers,'acceptances',s.acceptances)
- FROM placement_students s LEFT JOIN workspace_users u ON u.id=s.user_id
- WHERE cohort_id=$1 AND s.user_id>$2 AND ($3='' OR status=$3)
- AND ($4='' OR strpos(lower(concat_ws(' ',u.firstname,u.lastname,u.email,s.department)),lower($4))>0)
- ORDER BY s.user_id LIMIT 51),
+ FROM placement_students s
+ JOIN workspace_students w ON w.organization_id=s.organization_id AND w.id=s.workspace_student_id
+ LEFT JOIN workspace_users u ON u.id=s.user_id
+ WHERE cohort_id=$1 AND s.workspace_student_id>$2 AND ($3='' OR status=$3)
+ AND ($4='' OR strpos(lower(concat_ws(' ',w.first_name,w.last_name,w.college_email,u.firstname,u.lastname,u.email,s.department)),lower($4))>0)
+ ORDER BY s.workspace_student_id LIMIT 51),
  'summary',(SELECT jsonb_build_object('placed',sum(placed),'unplaced',sum(unplaced),'unknown',sum(unknown),
  'excluded',sum(excluded),'offers',sum(offers),'acceptances',sum(acceptances),'offeredStudents',sum(offered_students))
  FROM placement_summary WHERE cohort_id=$1)) FROM current_placement_groups WHERE id=$1`,
@@ -85,8 +88,8 @@ func (h handler) history(w http.ResponseWriter, r *http.Request) {
  SELECT jsonb_build_object('id',id,'reference',reference,'state',state,'source',source,'evidence',evidence,
  'effectiveOn',effective_on,'verifiedAt',verified_at,'verifier',concat(verifier_type,' #',verifier_id),
  'previousId',previous_id,'reason',reason)
- FROM placement_outcomes WHERE user_id=$2 ORDER BY id DESC))
- FROM current_placement_members WHERE cohort_id=$1 AND user_id=$2`, param(r, "id"), param(r, "user"))
+ FROM placement_outcomes WHERE organization_id=active_organization_id() AND workspace_student_id=$2 ORDER BY id DESC))
+ FROM current_placement_members WHERE cohort_id=$1 AND workspace_student_id=$2`, param(r, "id"), param(r, "student"))
 }
 
 func (h handler) decode(w http.ResponseWriter, r *http.Request, out any) bool {
@@ -169,27 +172,27 @@ func (h handler) record(w http.ResponseWriter, r *http.Request) {
 		failure(w, errInvalid)
 		return
 	}
-	cohort, user := param(r, "id"), param(r, "user")
+	cohort, student := param(r, "id"), param(r, "student")
 	ctx := r.Context()
 	actor, _ := middlewares.Session(ctx)
 	var id int64
 	err := h.store.ChangeWithPermission(ctx, actor, permission, func(tx pgx.Tx) error {
 		var previous int64
 		err := tx.QueryRow(ctx, `SELECT coalesce((SELECT max(id) FROM placement_outcomes
- WHERE user_id=$2 AND reference=$3),0)
- FROM current_placement_members WHERE cohort_id=$1 AND user_id=$2 AND exclusion=''`, cohort, user, input.Reference).Scan(&previous)
+ WHERE organization_id=active_organization_id() AND workspace_student_id=$2 AND reference=$3),0)
+ FROM current_placement_members WHERE cohort_id=$1 AND workspace_student_id=$2 AND exclusion=''`, cohort, student, input.Reference).Scan(&previous)
 		if err != nil {
 			return err
 		}
 		if input.PreviousID != previous {
 			return errChange
 		}
-		err = tx.QueryRow(ctx, `INSERT INTO placement_outcomes(user_id,reference,state,source,evidence,effective_on,verifier_type,verifier_id,previous_id,reason)
- VALUES($1,$2,$3,$4,$5,$6::text::date,$7,$8,nullif($9::bigint,0),$10) RETURNING id`, user, input.Reference, input.State, input.Source, input.Evidence, input.EffectiveOn, actor.Type, actor.Id, previous, input.Reason).Scan(&id)
+		err = tx.QueryRow(ctx, `INSERT INTO placement_outcomes(workspace_student_id,reference,state,source,evidence,effective_on,verifier_type,verifier_id,previous_id,reason)
+ VALUES($1,$2,$3,$4,$5,$6::text::date,$7,$8,nullif($9::bigint,0),$10) RETURNING id`, student, input.Reference, input.State, input.Source, input.Evidence, input.EffectiveOn, actor.Type, actor.Id, previous, input.Reason).Scan(&id)
 		if err != nil {
 			return err
 		}
-		return access.Audit(ctx, tx, actor, "placement.recorded", map[string]any{"cohortId": cohort, "outcomeId": id, "previousId": previous})
+		return access.Audit(ctx, tx, actor, "placement.recorded", map[string]any{"cohortId": cohort, "studentId": student, "outcomeId": id, "previousId": previous})
 	})
 	if err != nil {
 		failure(w, err)

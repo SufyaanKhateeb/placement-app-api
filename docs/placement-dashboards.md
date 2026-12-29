@@ -15,7 +15,7 @@ GROUP BY department
 ORDER BY placements DESC
 ```
 
-The year selector filters cohorts by graduation year. Students can belong to multiple rosters, so adding cohort counts can count a person twice. A cohort with any breakdown below five eligible students returns only a cohort total with a null department. Cohorts below five are omitted. Missing results should never be interpreted as zero.
+The year selector filters cohorts by graduation year. Each workspace student counts once in their current year, including before signup. A year correction moves their full outcome history. Missing years are excluded from rates. A cohort with any breakdown below five eligible students returns only a cohort total with a null department. Cohorts below five are omitted. Missing results should never be interpreted as zero.
 
 The source exposes cohort_id, cohort, department, graduation_year, placed, unplaced, unknown, excluded, offers, offered_students, acceptances and placement_rate. The rate is a percentage of placed, unplaced and unknown combined. Avoid averaging group percentages when group sizes differ.
 
