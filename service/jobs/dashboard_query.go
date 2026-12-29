@@ -54,7 +54,7 @@ WITH summaries AS (
         p.placed,p.unplaced,p.unknown,p.excluded,p.offers,p.offered_students,p.acceptances,
         bool_and(p.placed+p.unplaced+p.unknown>=5) OVER (PARTITION BY p.cohort_id) AS show_breakdown
  FROM placement_summary p
- JOIN cohorts c ON c.organization_id=p.organization_id AND c.id=p.cohort_id
+ JOIN current_placement_groups c ON c.organization_id=p.organization_id AND c.id=p.cohort_id
  WHERE p.organization_id=active_organization_id() AND ($1::integer=0 OR c.graduation_year=$1)
 ), safe_groups AS (
  SELECT cohort_id,cohort,department,graduation_year,placed,unplaced,unknown,

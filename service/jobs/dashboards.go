@@ -84,7 +84,7 @@ func (h handler) dashboardDirectory(w http.ResponseWriter, r *http.Request) {
 		items = []dashboardInfo{}
 	}
 	var years []int
-	err = h.db.QueryRow(ctx, "SELECT ARRAY(SELECT DISTINCT graduation_year FROM cohorts ORDER BY graduation_year DESC)").Scan(&years)
+	err = h.db.QueryRow(ctx, "SELECT ARRAY(SELECT DISTINCT graduation_year FROM current_placement_groups WHERE graduation_year IS NOT NULL ORDER BY graduation_year DESC)").Scan(&years)
 	if err != nil {
 		dashboardFailure(w, err)
 		return

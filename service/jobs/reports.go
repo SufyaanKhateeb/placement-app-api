@@ -29,7 +29,7 @@ type report struct {
 }
 
 func (h handler) reportOptions(w http.ResponseWriter, r *http.Request) {
-	rows, err := h.db.Query(r.Context(), `SELECT id,name,'cohort' FROM cohorts UNION ALL
+	rows, err := h.db.Query(r.Context(), `SELECT id,name,'cohort' FROM current_placement_groups UNION ALL
  SELECT id,company||' · '||title,CASE WHEN employer_url='' THEN 'internal' ELSE 'external' END FROM job_opportunities j WHERE `+publishedOpportunitySQL+` ORDER BY 3,2,1`)
 	if err != nil {
 		respond(w, 200, nil, err)
@@ -73,7 +73,7 @@ func measure(label string, n, total int64, unit string) reportRow {
 }
 func (o *report) cohort(ctx context.Context, tx pgx.Tx) error {
 	rows, err := tx.Query(ctx, `SELECT c.name,statement_timestamp(),p.department,p.graduation_year,
- p.placed,p.unplaced,p.unknown,p.excluded,p.offers,p.offered_students,p.acceptances FROM cohorts c
+ p.placed,p.unplaced,p.unknown,p.excluded,p.offers,p.offered_students,p.acceptances FROM current_placement_groups c
  JOIN placement_summary p ON c.id=p.cohort_id WHERE c.id=$1 ORDER BY p.graduation_year,p.department`, o.ID)
 	if err != nil {
 		return err
@@ -110,7 +110,7 @@ func (o *report) cohort(ctx context.Context, tx pgx.Tx) error {
 		return pgx.ErrNoRows
 	}
 	total := placed + unplaced + unknown
-	o.Coverage = "Frozen cohort · Verified acceptances only. Excluded students are outside the placement rate."
+	o.Coverage = "Current graduation year · Verified acceptances only. Excluded students are outside the placement rate."
 	if small {
 		o.Groups = []reportRow{{Label: "Department breakdown", Unit: "suppressed"}}
 	}
