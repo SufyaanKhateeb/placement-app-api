@@ -259,10 +259,9 @@ func existingLinks(ctx context.Context, tx pgx.Tx, sourceID string, studentIDs [
 		}
 	}
 	rows, err := tx.Query(ctx, `
-		SELECT s.student_id, s.user_id FROM synced_student_records s
-		JOIN app_user u ON u.id = s.user_id
+		SELECT s.student_id, coalesce(s.user_id,0) FROM synced_student_records s
 		WHERE s.source = $1 AND (s.student_id = ANY($2::text[]) OR s.user_id = ANY($3::int[]))
-		FOR SHARE OF u
+		FOR SHARE OF s
 	`, sourceID, studentIDs, userIDs)
 	if err != nil {
 		return nil, nil, err
@@ -281,7 +280,10 @@ func existingLinks(ctx context.Context, tx pgx.Tx, sourceID string, studentIDs [
 }
 
 func matchAccount(r record, byStudentID map[string]int, byUserID map[int]string, candidates map[string][]candidate) (int, string) {
-	linked := byStudentID[r.StudentID]
+	linked, exists := byStudentID[r.StudentID]
+	if exists && linked == 0 {
+		return 0, "conflicting_link"
+	}
 	if r.Email == nil {
 		if linked != 0 {
 			return linked, ""
@@ -315,7 +317,7 @@ const storeSnapshotSQL = `
 	    INSERT INTO synced_student_records
 	        (source, student_id, user_id, cgpa, cgpa_scale, active_backlog_count, attributes, last_seen_at)
 	    SELECT $1, student_id, user_id, cgpa, cgpa_scale, active_backlog_count, attributes, $3 FROM input
-	    ON CONFLICT (source, student_id) DO UPDATE SET
+	    ON CONFLICT (organization_id, source, student_id) DO UPDATE SET
 	        cgpa = EXCLUDED.cgpa, cgpa_scale = EXCLUDED.cgpa_scale,
 	        active_backlog_count = EXCLUDED.active_backlog_count, attributes = EXCLUDED.attributes, last_seen_at = EXCLUDED.last_seen_at
 	)

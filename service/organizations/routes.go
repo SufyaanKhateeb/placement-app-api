@@ -15,6 +15,7 @@ import (
 
 	"github.com/SufyaanKhateeb/college-placement-app-api/middlewares"
 	"github.com/SufyaanKhateeb/college-placement-app-api/service/access"
+	"github.com/SufyaanKhateeb/college-placement-app-api/service/studentsync"
 	"github.com/SufyaanKhateeb/college-placement-app-api/service/workspace"
 	"github.com/SufyaanKhateeb/college-placement-app-api/types"
 	"github.com/SufyaanKhateeb/college-placement-app-api/utils"
@@ -211,12 +212,12 @@ func join(ctx context.Context, tx pgx.Tx, actor types.TokenInput, id int64) erro
 	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(21, 1)"); err != nil {
 		return err
 	}
-	var inviterID int
+	var email string
 	err := tx.QueryRow(ctx, `DELETE FROM organization_invitations i USING workspace_accounts a
  WHERE i.organization_id=$3 AND i.email=(`+verifiedEmail+`) AND i.expires_at>clock_timestamp()
  AND a.account_type=i.inviter_type AND a.account_id=i.inviter_id
  AND 'roles.manage' IN (`+access.AccountPermissionsSQL("EXISTS (SELECT 1 FROM admin_memberships WHERE user_id=a.user_id)")+`)
- RETURNING i.inviter_id`, actor.Type, actor.Id, id).Scan(&inviterID)
+ RETURNING i.email`, actor.Type, actor.Id, id).Scan(&email)
 	if err != nil {
 		return err
 	}
@@ -236,6 +237,13 @@ func join(ctx context.Context, tx pgx.Tx, actor types.TokenInput, id int64) erro
 	}
 	if result.RowsAffected() != 1 {
 		return errors.New("missing workspace member role")
+	}
+	// In multi-workspace installations verification can precede membership.
+	if _, err := access.LockAccountEmail(ctx, tx, email); err != nil {
+		return err
+	}
+	if err := studentsync.Claim(ctx, tx, actor.Id, email, id); err != nil {
+		return err
 	}
 	return access.Audit(ctx, tx, actor, "organization.joined", map[string]any{"organizationId": id})
 }

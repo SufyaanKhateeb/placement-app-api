@@ -24,6 +24,16 @@ func (s *Store) ResolveGoogleAccount(ctx context.Context, identity auth.GoogleId
 		return types.TokenInput{}, err
 	}
 
+	finish := func(account types.TokenInput) (types.TokenInput, error) {
+		// Only a managed domain or Gmail gives Google authority over the mailbox.
+		if account.Type == types.RoleUser && (identity.HostedDomain != "" || identity.IsPersonalGmail()) {
+			if err := claimStudents(ctx, tx, account.Id, email); err != nil {
+				return types.TokenInput{}, err
+			}
+		}
+		return account, tx.Commit(ctx)
+	}
+
 	var account types.TokenInput
 	err = tx.QueryRow(ctx, `
 		SELECT COALESCE(user_id, admin_id),
@@ -31,7 +41,7 @@ func (s *Store) ResolveGoogleAccount(ctx context.Context, identity auth.GoogleId
 		FROM oidc_identity WHERE issuer = $1 AND subject = $2
 	`, identity.Issuer, identity.Subject).Scan(&account.Id, &account.Type)
 	if err == nil {
-		return account, tx.Commit(ctx)
+		return finish(account)
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return types.TokenInput{}, err
@@ -46,7 +56,7 @@ func (s *Store) ResolveGoogleAccount(ctx context.Context, identity auth.GoogleId
 			return types.TokenInput{}, err
 		}
 		if id != 0 {
-			return types.TokenInput{Id: id, Type: types.RoleUser}, tx.Commit(ctx)
+			return finish(types.TokenInput{Id: id, Type: types.RoleUser})
 		}
 	}
 
@@ -71,7 +81,7 @@ func (s *Store) ResolveGoogleAccount(ctx context.Context, identity auth.GoogleId
 	`, identity.Issuer, identity.Subject, account.Id); err != nil {
 		return types.TokenInput{}, err
 	}
-	return account, tx.Commit(ctx)
+	return finish(account)
 }
 
 func (s *Store) ResolveInvitedGoogleAccount(ctx context.Context, identity auth.GoogleIdentity, hash []byte) (types.TokenInput, error) {

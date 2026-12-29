@@ -260,6 +260,9 @@ func (s *Store) confirmEmailChallenge(ctx context.Context, tokenHash, digest []b
 	`, id, challenge.email); err != nil {
 		return 0, false, err
 	}
+	if err := claimStudents(ctx, tx, id, challenge.email); err != nil {
+		return 0, false, err
+	}
 	if _, err := tx.Exec(ctx, `DELETE FROM email_verification_challenges WHERE email = $1`, challenge.email); err != nil {
 		return 0, false, err
 	}
